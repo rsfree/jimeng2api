@@ -41,7 +41,7 @@
 
 | 对外模型 | ability | gen_type | 输入 | 证据 | 状态 |
 |---|---|---|---|---|---|
-| `jimeng-pro-hd`（智能超清） | `pro_hd` | 35 | 上传图 | **[实]** 2K=1、4K=2、8K=4 积分；输出 2160²/4096²/8192²（2026-11-24） | 可用 |
+| `jimeng-pro-hd`（智能超清） | `pro_hd` | 35 | 上传图 | **[实]** 2K=1、4K=2、8K=4 积分；输出 2160²/4096²/8192²（2026-11-24）。2026-11-25 抓到 UI「AI 工具 → 智能超清」弹窗，实测走**同一条链路**（`generate_type=pro_hd`、`postedit_param.generate_type=35`、`hd_scene_type=auto`/0.65/0.5），`modal_tool_key=super_resolution` 仅埋点标识 | 可用 |
 | `jimeng-hd`（超清/变清晰/超分） | `normal_hd` | 13 | 上传图 / 作品引用 | **[实]** 2026-11-25 复测：上传图 1024→**2048²**，`credit_history` **无扣费记录（免费）** | 可用 |
 | `jimeng-detail-fix`（细节修复） | `super_resolution` | 2 | **仅**作品引用 | **[实]** 2026-11-25 复测：item 引用 2048→**1920²**、**免费**；带上传图会 `generate_failed` | 可用 |
 | `jimeng-inpaint`（局部重绘） | `inpainting`（unified） | 7 | 上传图 + **mask** | **[实]** 2026-11-25 复测：4 张 1024²、**1 积分** | 可用 |
@@ -555,3 +555,38 @@ smart-edit / pro-hd 有流水，`jimeng-hd` 与 `jimeng-detail-fix` **确实免�
 1. **抠图需要显著主体**。1024² 棋盘渐变图直接 `ret=2046`；换成有主体的生成图立刻成功。
 2. **smart-edit 的档位决定价格**：1.5K=4、2K=6。`submit_postedit` 原先写死兜底 `"2k"`，
    漏传档位会多扣 2 积分；已改为取 `ability.resolutions[0]`（1.5K）。
+
+## 11. 有没有同步超分接口（2026-11-25 结论：没有）
+
+**上游没有供 Web 端使用的同步超分接口。** 三个超分能力全部是 `aigc_draft/generate` +
+`get_history_by_ids` 轮询的异步任务。
+
+唯一存在的同步图像处理接口是抠图（`/mweb/v1/saliency_seg`）。
+
+### 被排除的线索：`POST /mweb/v1/super_resolution`
+
+探测时发现它**存在**（200 + `ret=1000`，而同批 `image/super_resolution`、`upscale`、
+`image_process`、`image/enhance` 全是 404）。但穷尽后判定**不可用**：
+
+| 事实 | 证据 |
+|---|---|
+| 只接受 POST | GET → 404 |
+| 不是 protobuf | `Content-Type: application/x-protobuf` + 空 body 仍返回 JSON `ret=1000` |
+| 无子路径 | `/generate` `/submit` `/create` `/query` `/task` `/get_task` 全 404 |
+| **前端不调用** | 175 个 JS chunk 全量下载；148 个 `/mweb/v1/*` 字面量路径里**没有它**；`super_resolution` 的 27 处命中全是枚举/proto 定义 |
+| 参数无解 | 28 组结构全部 `ret=1000`（snake_case / camelCase / image 节点对象 / postedit_param / tool_key / scene …） |
+
+**UI 的真实链路已抓到**：「AI 工具 → 智能超清」弹窗点生成，打的是
+`aigc_draft/generate`，草稿 `generate_type=pro_hd`、`postedit_param.generate_type=35`、
+`resolution_type=2k`、`hd_scene_type=auto` / 0.65 / 0.5 —— 与网关 `jimeng-pro-hd` 完全一致。
+`modal_tool_key="super_resolution"` 只是埋点标识。
+
+细节见 [`evidence/2026-11-25-super-resolution-modal.md`](evidence/2026-11-25-super-resolution-modal.md)。
+**以后不要重复挖这个端点**，前端不调用，参数无从取证。
+
+### 要「同步」体验，用网关的 `wait`
+
+网关支持同步等待：`wait=<秒>`，内部轮询到出图再返回，超预算降级 202 + `poll_url`。
+实测 `jimeng-hd` + `wait=120` → **19.8 秒**返回 2048²（免费）。
+nginx `proxy_read_timeout=600s`，应用侧上限 `sync_timeout=300s`，4K 也在范围内。
+
