@@ -20,7 +20,7 @@ Content-Type: application/json
 |---|---|---|---|
 | `model` | string | 是 | `seed-audio` / `seed_audio` / `tts-1` / `tts-1-hd` |
 | `input` | string | 是 | ≤ **1000** 字符；不得为空/纯空白/纯标点 |
-| `voice` | string | 是 | 别名 `huopo`、`lively-female`，或上游数字音色 ID（10–20 位） |
+| `voice` | string | 否 | 别名 `huopo`、`lively-female`，中文音色名（195 条），或上游数字 ID（10–20 位）；缺省 `huopo` |
 | `response_format` | string | 否 | `mp3`（默认）/ `wav` / `pcm` |
 | `speed` | number | 否 | **0.5 – 2.0**，默认 1.0；越界 400，不钳位 |
 | `sample_rate` | int | 否 | 8000 / 16000 / 24000（默认）/ 32000 / 44100 / 48000 |
@@ -98,7 +98,7 @@ GET /v1/audio/capabilities
 | 流式（SSE / chunked） | 不支持，一次性返回完整音频 |
 | `ogg` / `aac` / `flac` / `opus` | 上游直接拒收，不承诺 |
 | 超过 1000 字 | 返回 400，由调用方切段拼接 |
-| 音色数量 | **193 个**（去重后），全部来自 feed，已抽样验证可出声 |
+| 音色数量 | **195 条别名 / 193 个唯一 ID**（全部来自 feed，已抽样验证可出声） |
 
 ## 8.1 与 audio-adapter 规范的差异（明确声明）
 
@@ -109,11 +109,13 @@ GET /v1/audio/capabilities
 | TTS 未知 JSON 扩展字段 | 一律 400（不做透传映射） | 上游 `tts_generate` 只接受固定 4 个字段，多传即报错；透传没有意义 |
 | 流式（SSE / chunked） | 不支持 | 上游是同步一次性返回 |
 
-除此之外，§3–§9 的其余条目均已实现并有测试覆盖（201 项）。
+除此之外，§3–§9 的其余条目均已实现并有测试覆盖（`tests/test_audio.py`、
+`tests/test_panel_tts.py`）。
 
 ## 9. 音色表与采集
 
-**音色没有独立列表接口，它们混在首页推荐流 `/mweb/v1/feed` 的响应里。**
+**上游没有独立的音色列表接口，它们混在首页推荐流 `/mweb/v1/feed` 的响应里**
+（网关侧另提供 `GET /v1/audio/voices`，见下）。
 识别特征：`common_attr.effect_type == 209`，其中 `common_attr.id` 是音色 ID，
 `common_attr.title` 是音色名。一次响应可取 208 条，去重后 193 个。
 
@@ -152,4 +154,27 @@ GET /v1/audio/voices?gender=&age=&accent=&category=&style=&q=
 完整清单见 [`VOICE-CATALOG.md`](VOICE-CATALOG.md)（按类型分组的表格）。
 
 样例音色：紫薇、华妃、黛玉、容嬷嬷、四郎、猴哥、熊二、如来佛祖、天津小哥、东北老铁、
-粤语男声、重庆小伙、动漫海绵、知性女声、温柔淑女、磁性男主播…（共 193 个）
+粤语男声、重庆小伙、动漫海绵、知性女声、温柔淑女、磁性男主播…（共 193 个唯一 ID）
+
+## 10. 面板调试台
+
+入口：控制台 → 配置 → **语音合成**（`/panel/#tts`，需管理员 Key）。
+
+| 能力 | 说明 |
+|---|---|
+| 音色枚举 | 195 条别名 / 193 个唯一 ID；按性别 / 年龄 / 口音 / 类别 / 风格 / 关键字本地筛选 |
+| 在线试听 | 真实调用账号池；播放器 + `X-TTS-*` 调试头（耗时 / 字节 / 实际音色 ID / 账号） |
+| 参数自查 | 编码 / 采样率 / 语速与北向端点同一套校验，错误原文直接回显 |
+| 接口文档 | 字段表、响应格式、错误码、已知限制由后端常量生成，不另维护一份 |
+| 热重载 | 改完 `data/voices.json` 点「重载音色表」，返回增删明细，不必重启进程 |
+
+面板对应的后端接口（均需管理员 Key）：
+
+```
+GET  /panel/api/tts          能力矩阵 + 音色清单 + 说明数据
+POST /panel/api/tts/preview  真实合成（body 同北向，多一个 confirm=true）
+POST /panel/api/tts/reload   热重载 data/voices.json
+```
+
+`/tts/preview` 在参数校验失败时**不会选号、也不会请求上游** —— 排错是零成本的。
+

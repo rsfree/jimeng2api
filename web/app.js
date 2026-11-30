@@ -18,6 +18,8 @@
     tasksStatus: '', tasksQ: '', tasksPage: 0, tasksTotal: 0,
     logsTab: 'request', logsErrors: false, usageDays: 7,
     autoTimer: null, lastRefresh: 0, play: { model: '', size: '', count: 1, dry: null },
+    tts: null, ttsResult: null, ttsAudioUrl: '',
+    ttsForm: { voice: '', format: 'mp3', sampleRate: 24000, speed: 1, text: '', confirm: false },
   };
 
   // ------------------------------------------------------------------ 工具
@@ -167,6 +169,7 @@
   function logout() {
     localStorage.removeItem(LS_KEY);
     S.key = '';
+    stopTtsAudio();
     stopAuto();
     showGate('');
   }
@@ -179,6 +182,7 @@
     usage: { title: '用量', sub: '按模型 / 账号 / 密钥聚合的积分与请求', render: renderUsage },
     logs: { title: '日志', sub: '对外请求与上游调用；失败原因按错误类型归类', render: renderLogs },
     models: { title: '模型与档位', sub: '能力表由 get_common_config 实时下发，快照仅作兜底', render: renderModels },
+    tts: { title: '语音合成', sub: '音色枚举、接口契约与在线试听；北向 POST /v1/audio/speech', render: renderTts },
     keys: { title: '访问密钥', sub: '业务 Key 与管理员 Key 共用一张表；明文只出现一次', render: renderKeys },
     settings: { title: '设置', sub: '运行期参数即时生效；上游站点参数在环境变量里', render: renderSettings },
   };
@@ -210,6 +214,9 @@
     }
     if (name === 'models') {
       return `<button class="btn" data-act="refresh-models">重新读取能力表</button>`;
+    }
+    if (name === 'tts') {
+      return `<button class="btn" data-act="tts-reload">重载音色表</button>`;
     }
     if (name === 'keys') {
       return `<button class="btn primary" data-act="new-key">创建密钥</button>`;
@@ -257,6 +264,8 @@
       } else if (name === 'models') {
         S.models = await api('/models');
         ensurePlayDefaults();
+      } else if (name === 'tts') {
+        S.tts = await api('/tts');
       } else if (name === 'keys') {
         S.keys = await api('/keys');
       } else if (name === 'settings') {
@@ -819,6 +828,420 @@
     const a = t[resolution] != null ? t[resolution] : t.default;
     const b = i[resolution] != null ? i[resolution] : i.default;
     return `${m.name} · ${resolution || '—'} · t2i ${a != null ? a : '—'} / i2i ${b != null ? b : '—'} 积分/张`;
+  }
+
+  // --------------------------------------------------------------- 语音合成
+  // 页面上的取值面（模型 / 编码 / 采样率 / speed 区间 / 字数上限）全部来自
+  // /panel/api/tts，由后端常量生成 —— 前端只排版，不抄数字。
+  const TTS_GENDER = { male: '男', female: '女', child: '儿童', unknown: '未标注' };
+  const TTS_AGE = { child: '儿童', teen: '少年', young: '青年', adult: '成年', senior: '老年' };
+  const TTS_CATEGORY = {
+    general: '通用', dialect: '方言', screen_role: '影视角色',
+    anime_role: '动漫角色', scenario: '场景',
+  };
+  const TTS_ACCENT = {
+    standard: '标准', dongbei: '东北', tianjin: '天津', henan: '河南',
+    shandong: '山东', guangxi: '广西', yue: '粤语', chongqing: '重庆',
+    changsha: '长沙', shanghai: '上海', taiwan: '台湾', xian: '西安',
+    beijing: '北京', hongkong: '香港', bayarea: '湾区', japanese: '日语',
+  };
+
+  function ttsForm() {
+    const caps = (S.tts && S.tts.capabilities) || {};
+    const f = S.ttsForm;
+    return {
+      voice: f.voice || caps.default_voice || '',
+      format: f.format || caps.default_format || 'mp3',
+      sampleRate: Number(f.sampleRate) || 24000,
+      speed: (f.speed == null || f.speed === '') ? 1 : Number(f.speed),
+      text: f.text || '',
+    };
+  }
+
+  function ttsOptionTags(map, facets) {
+    return Object.entries(facets || {}).map(([k, n]) =>
+      `<option value="${esc(k)}">${esc(map[k] || k)}（${n}）</option>`).join('');
+  }
+
+  function ttsMatched() {
+    const d = S.tts;
+    if (!d) return [];
+    const val = (id) => { const el = $('#' + id); return el ? el.value : ''; };
+    const q = val('ttsQ').trim().toLowerCase();
+    const g = val('ttsGender'), a = val('ttsAge'), c = val('ttsCategory');
+    const ac = val('ttsAccent'), st = val('ttsStyle');
+    return (d.voices || []).filter((v) => {
+      if (q && !(String(v.name).toLowerCase().includes(q) || String(v.id).includes(q))) return false;
+      if (g && v.gender !== g) return false;
+      if (a && v.age !== a) return false;
+      if (c && v.category !== c) return false;
+      if (ac && v.accent !== ac) return false;
+      if (st && !(v.style || []).includes(st)) return false;
+      return true;
+    });
+  }
+
+  function ttsVoiceRows(items) {
+    if (!items.length) {
+      return `<tr><td colspan="8" class="muted" style="text-align:center;padding:24px">没有匹配的音色</td></tr>`;
+    }
+    return items.map((v) => `<tr>
+      <td><div class="cell-2"><span class="strong">${esc(v.name)}</span>
+        <span class="s">${esc((v.use_case || []).join(' / ')) || '—'}</span></div></td>
+      <td class="nowrap"><code>${esc(v.id)}</code></td>
+      <td class="nowrap">${esc(TTS_GENDER[v.gender] || v.gender)}</td>
+      <td class="nowrap">${esc(TTS_AGE[v.age] || v.age)}</td>
+      <td class="nowrap">${esc(TTS_ACCENT[v.accent] || v.accent)}</td>
+      <td class="nowrap"><span class="tag">${esc(TTS_CATEGORY[v.category] || v.category)}</span></td>
+      <td>${(v.style || []).map((s) => `<span class="tag">${esc(s)}</span>`).join(' ') || '—'}</td>
+      <td class="nowrap">
+        <button class="btn xs" data-act="tts-use" data-id="${esc(v.name)}">填入试听</button>
+        <button class="btn xs ghost" data-act="tts-copy" data-id="${esc(v.id)}">复制 ID</button>
+      </td></tr>`).join('');
+  }
+
+  function refreshTtsVoiceRows() {
+    const body = $('#ttsVoiceRows');
+    if (!body || !S.tts) return;
+    const items = ttsMatched();
+    body.innerHTML = ttsVoiceRows(items);
+    const count = $('#ttsVoiceCount');
+    if (count) count.textContent = `显示 ${items.length} / ${(S.tts.voices || []).length} 条`;
+  }
+
+  function refreshTtsVoiceHint() {
+    const el = $('#ttsVoiceHint');
+    if (!el || !S.tts) return;
+    const val = ($('#ttsVoice').value || '').trim();
+    if (!val) { el.textContent = '留空则用默认音色 ' + S.tts.capabilities.default_voice; return; }
+    const hit = (S.tts.voices || []).find((v) => v.name === val);
+    if (hit) {
+      el.innerHTML = `→ ID <code>${esc(hit.id)}</code> · ${esc(TTS_CATEGORY[hit.category] || hit.category)} · ${esc((hit.style || []).join(' / '))}`;
+    } else if (/^\d{10,20}$/.test(val)) {
+      el.textContent = '→ 直接使用上游数字音色 ID（不校验是否在表中，失败时上游返回 502）';
+    } else {
+      el.textContent = '不在音色表中：作为别名会被网关 400 拒绝；未登记的音色请填数字 ID';
+    }
+  }
+
+  function refreshTtsCount() {
+    const el = $('#ttsCount');
+    const box = $('#ttsText');
+    if (!el || !box) return;
+    const max = (S.tts && S.tts.capabilities.max_chars) || 1000;
+    const n = box.value.length;
+    el.textContent = `${n} / ${max} 字` + (n > max ? '（超限，会被 400）' : '');
+    el.className = 'hint' + (n > max ? ' neg' : '');
+  }
+
+  function stopTtsAudio() {
+    if (S.ttsAudioUrl) { URL.revokeObjectURL(S.ttsAudioUrl); S.ttsAudioUrl = ''; }
+    S.ttsResult = null;
+  }
+
+  function refreshTtsResult() {
+    const el = $('#ttsResult');
+    if (!el) return;
+    const r = S.ttsResult;
+    if (!r) {
+      el.innerHTML = `<div class="hint-card">还没有试听结果。合成为真实上游调用（实测 0 积分），
+        会占用一个可用账号；耗时、字节数与实际音色 ID 会回填在这里。</div>`;
+      return;
+    }
+    if (!r.ok) {
+      // 后端的 400 会贴出全部合法别名（195 个），面板里截断——
+      // 完整清单就在下面的音色枚举表里，没必要在这里撑爆页面。
+      const msg = String(r.message || '合成失败');
+      const short = msg.length > 320 ? msg.slice(0, 320) + '…' : msg;
+      el.innerHTML = `<div class="hint-card neg">${esc(short)}${msg.length > 320
+        ? '<br>完整音色列表见下方「音色枚举」，或改用数字 ID。' : ''}</div>`;
+      return;
+    }
+    const playable = r.format !== 'pcm';
+    el.innerHTML = `
+      <div class="divider"></div>
+      <div class="audio-bar">
+        ${playable ? `<audio controls autoplay src="${esc(r.url)}"></audio>`
+          : `<span class="tag warn">pcm 裸流</span><span class="note">浏览器不能直接播放；下载后用 sox / ffmpeg 检查</span>`}
+        <a class="btn xs" href="${esc(r.url)}" download="speech.${esc(r.format)}">下载 .${esc(r.format)}</a>
+        <span class="grow"></span>
+        <span class="tag ok">${num(r.bytes)} B</span>
+        <span class="tag">${num(r.ms)} ms</span>
+        <span class="tag">${num(r.sampleRate)} Hz</span>
+        <span class="tag">${esc(String(r.speed))}×</span>
+      </div>
+      <div class="note" style="margin-top:8px">
+        voice <code>${esc(r.voice)}</code> → <code>${esc(r.voiceId)}</code> ·
+        model <code>${esc(r.model)}</code> · account #${esc(r.account)} ·
+        以上同时出现在响应的 <code>X-TTS-*</code> 头里
+      </div>`;
+  }
+
+  function ttsSnippetBlock(label, key, code) {
+    return `<div class="field">
+      <div class="row"><label style="font-size:12px;color:var(--ink-2);font-weight:550">${esc(label)}</label>
+        <span class="grow"></span>
+        <button class="btn xs ghost" data-act="tts-copy-snippet" data-id="${key}">复制</button></div>
+      <pre class="code" id="ttsSnip_${key}">${esc(code)}</pre></div>`;
+  }
+
+  function ttsSnippets(d) {
+    const base = location.origin;
+    const voice = d.capabilities.default_voice;
+    const payload = JSON.stringify({
+      model: 'seed-audio', input: '你好，这是一段语音合成示例。',
+      voice, response_format: 'mp3', sample_rate: 24000, speed: 1.0,
+    });
+    const curl = [
+      'curl -s -X POST "' + base + '/v1/audio/speech" \\',
+      '  -H "Authorization: Bearer $KEY" \\',
+      '  -H "Content-Type: application/json" \\',
+      "  -d '" + payload.replace(/'/g, "'\\''") + "' \\",
+      '  -o speech.mp3',
+    ].join('\n');
+    const py = [
+      '# 需要 openai>=1.0；voice 可直接用本网关的中文音色名',
+      'from openai import OpenAI',
+      '',
+      'client = OpenAI(base_url="' + base + '/v1", api_key="sk-…")',
+      'resp = client.audio.speech.create(',
+      '    model="tts-1", voice="' + voice + '",',
+      '    input="你好，这是一段语音合成示例。",',
+      '    response_format="mp3",',
+      '    extra_body={"sample_rate": 24000, "speed": 1.0},',
+      ')',
+      'open("speech.mp3", "wb").write(resp.content)',
+    ].join('\n');
+    const js = [
+      "import { writeFile } from 'node:fs/promises';",
+      '',
+      "const r = await fetch('" + base + "/v1/audio/speech', {",
+      "  method: 'POST',",
+      '  headers: {',
+      '    Authorization: `Bearer ${process.env.JIMENG_KEY}`,',
+      "    'Content-Type': 'application/json',",
+      '  },',
+      '  body: JSON.stringify({ model: "seed-audio", input: "你好，这是一段语音合成示例。", voice: "' + voice + '" }),',
+      '});',
+      'if (!r.ok) throw new Error(JSON.stringify(await r.json()));',
+      "await writeFile('speech.mp3', Buffer.from(await r.arrayBuffer()));",
+    ].join('\n');
+    return { curl, py, js };
+  }
+
+  function ttsCurl() {
+    const f = ttsForm();
+    const payload = JSON.stringify({
+      model: 'seed-audio', input: f.text || '你好，这是一段语音合成示例。',
+      voice: f.voice, response_format: f.format,
+      sample_rate: f.sampleRate, speed: f.speed,
+    });
+    return [
+      'curl -s -X POST "' + location.origin + '/v1/audio/speech" \\',
+      '  -H "Authorization: Bearer $KEY" \\',
+      '  -H "Content-Type: application/json" \\',
+      "  -d '" + payload.replace(/'/g, "'\\''") + "' \\",
+      '  -o speech.' + f.format,
+    ].join('\n');
+  }
+
+  function renderTts() {
+    const d = S.tts;
+    if (!d) { $('#view').innerHTML = empty('加载中…'); return; }
+    const f = ttsForm();
+    const caps = d.capabilities;
+    const facets = d.facets || {};
+    const src = d.sources || {};
+    const acc = d.accounts || {};
+    const uniq = src.unique_ids || caps.voice_count;
+    const hasAccount = (acc.ok || 0) > 0;
+    const snips = ttsSnippets(d);
+
+    const formats = caps.formats.map((x) =>
+      `<option value="${esc(x)}" ${x === f.format ? 'selected' : ''}>${esc(x)}</option>`).join('');
+    const rates = caps.sample_rates.map((x) =>
+      `<option value="${x}" ${Number(x) === Number(f.sampleRate) ? 'selected' : ''}>${x} Hz</option>`).join('');
+    const datalist = (d.voices || []).map((v) =>
+      `<option value="${esc(v.name)}" label="${esc(v.id)}"></option>`).join('');
+
+    const fieldRows = (d.fields || []).map((x) => `<tr>
+      <td class="nowrap"><code>${esc(x.name)}</code></td>
+      <td class="nowrap muted">${esc(x.type)}</td>
+      <td class="nowrap">${x.required ? '<span class="tag accent">是</span>' : '<span class="tag mute">否</span>'}</td>
+      <td>${esc(x.values)}</td>
+      <td class="nowrap"><code>${esc(x.default)}</code></td>
+      <td class="muted">${esc(x.note)}</td>
+    </tr>`).join('');
+
+    const respRows = (d.responses || []).map((x) => `<tr>
+      <td class="nowrap"><span class="tag">${esc(x.format)}</span></td>
+      <td class="nowrap"><code>${esc(x.content_type)}</code></td>
+      <td class="muted">${esc(x.note)}</td>
+    </tr>`).join('');
+
+    const errRows = (d.errors || []).map((x) => `<tr>
+      <td class="nowrap"><div class="cell-2">
+        <span class="tag ${x.status >= 500 ? 'bad' : x.status === 429 ? 'warn' : ''}">${x.status}</span>
+        <span class="s"><code>${esc(x.type)}</code></span></div></td>
+      <td>${esc(x.when)}</td>
+      <td class="nowrap"><code>${esc(x.param)}</code></td>
+    </tr>`).join('');
+
+    const limitRows = (d.limits || []).map((x) => `<tr>
+      <td class="nowrap"><strong>${esc(x.item)}</strong></td>
+      <td class="muted">${esc(x.detail)}</td>
+    </tr>`).join('');
+
+    const relatedRows = (d.related || []).map((x) => `<tr>
+      <td class="nowrap"><span class="tag accent">${esc(x.method)}</span></td>
+      <td class="nowrap"><code>${esc(x.path)}</code></td>
+      <td class="nowrap muted">${esc(x.auth)}</td>
+      <td class="muted">${esc(x.note)}</td>
+    </tr>`).join('');
+
+    $('#view').innerHTML = `
+      ${stats([
+        { label: '音色条目', value: num(caps.voice_count) },
+        { label: '唯一音色 ID', value: num(uniq) },
+        { label: '可用编码', value: num(caps.formats.length) },
+        { label: '采样率档位', value: num(caps.sample_rates.length) },
+        { label: '单次上限', value: num(caps.max_chars) + ' 字' },
+        { label: '可用账号', value: num(acc.ok), tone: hasAccount ? 'good' : 'warn' },
+      ])}
+
+      <div class="box">
+        <header><h3>在线试听<span class="hint">真实调用账号池；不落任务表、无 task_id</span></h3>
+          <span class="grow"></span>
+          ${hasAccount
+            ? '<span class="pill ok"><span class="dot"></span>账号可用</span>'
+            : '<span class="pill warn"><span class="dot"></span>账号池无可用账号</span>'}</header>
+        <div class="pad">
+          <div class="grid2">
+            <div class="field"><label>音色（名称 / 别名 / 数字 ID）</label>
+              <input class="input" id="ttsVoice" list="ttsVoiceList" value="${esc(f.voice)}"
+                placeholder="例如 紫薇 / huopo / 7366933865698431515">
+              <datalist id="ttsVoiceList">${datalist}</datalist>
+              <span class="hint" id="ttsVoiceHint"></span>
+            </div>
+            <div class="field"><label>编码 / 采样率 / 语速</label>
+              <div class="row">
+                <select class="select" id="ttsFormat" style="width:104px">${formats}</select>
+                <select class="select" id="ttsSampleRate" style="width:126px">${rates}</select>
+                <input class="input" id="ttsSpeed" type="number" min="${caps.speed.min}"
+                  max="${caps.speed.max}" step="0.05" value="${f.speed}" style="width:96px">
+              </div>
+              <span class="hint">speed 是倍率（${caps.speed.min}–${caps.speed.max}）；越界 400，不钳位</span>
+            </div>
+          </div>
+          <div class="field"><label>文本</label>
+            <textarea class="textarea" id="ttsText" maxlength="${caps.max_chars}"
+              placeholder="要合成的文字；上限 ${caps.max_chars} 字，超长请自行切段">${esc(f.text)}</textarea>
+            <span class="hint" id="ttsCount"></span>
+          </div>
+          <div class="row">
+            <button class="btn primary" data-act="tts-preview" ${hasAccount ? '' : 'disabled'}>合成并播放</button>
+            <button class="btn" data-act="tts-copy-curl">复制等价 curl</button>
+            <label class="check"><input type="checkbox" id="ttsConfirm" ${S.ttsForm.confirm ? 'checked' : ''}>
+              真实调用上游</label>
+            <span class="grow"></span>
+            <span class="note">单次实测 ≈ 2.2 s（50 字）· 0 积分 · 同步返回</span>
+          </div>
+          <div id="ttsResult"></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header><h3>音色枚举<span class="hint">名称与数字 ID 都能直接作为 voice 传参</span></h3>
+          <span class="grow"></span>
+          <span class="note" id="ttsVoiceCount"></span></header>
+        <div class="pad tight">
+          <div class="tts-filters">
+            <input class="input" id="ttsQ" placeholder="搜索音色名或 ID">
+            <select class="select" id="ttsGender"><option value="">全部性别</option>${ttsOptionTags(TTS_GENDER, facets.gender)}</select>
+            <select class="select" id="ttsAge"><option value="">全部年龄</option>${ttsOptionTags(TTS_AGE, facets.age)}</select>
+            <select class="select" id="ttsCategory"><option value="">全部类别</option>${ttsOptionTags(TTS_CATEGORY, facets.category)}</select>
+            <select class="select" id="ttsAccent"><option value="">全部口音</option>${ttsOptionTags(TTS_ACCENT, facets.accent)}</select>
+            <select class="select" id="ttsStyle"><option value="">全部风格</option>${ttsOptionTags({}, facets.style)}</select>
+            <button class="btn xs ghost" data-act="tts-clear-filter">清空筛选</button>
+          </div>
+        </div>
+        <div class="table-wrap tts-voices">
+          <table class="tbl">
+            <thead><tr><th>音色</th><th>数字 ID</th><th>性别</th><th>年龄</th>
+            <th>口音</th><th>类别</th><th>风格</th><th></th></tr></thead>
+            <tbody id="ttsVoiceRows"></tbody>
+          </table>
+        </div>
+        <div class="foot">
+          <span class="note">来源 ${esc(src.voice_file)} · 元数据 ${num(src.meta_count)} 条；未标注维度的按 unknown 兜底</span>
+        </div>
+      </div>
+
+      <div class="box">
+        <header><h3>端点与取值面</h3><span class="grow"></span>
+          <span class="pill ok">实测 0 积分</span></header>
+        <div class="pad">
+          <dl class="kv">
+            <dt>方法 / 路径</dt><dd>POST /v1/audio/speech</dd>
+            <dt>认证</dt><dd>Authorization: Bearer &lt;key&gt;</dd>
+            <dt>请求体</dt><dd>application/json（≤ 1 MiB）</dd>
+            <dt>响应</dt><dd>音频字节；Content-Type 随 response_format</dd>
+            <dt>上游</dt><dd>${esc(d.upstream_path)} · 同步，无 submit_id</dd>
+          </dl>
+          <div class="divider"></div>
+          <div class="table-wrap"><table class="tbl">
+            <thead><tr><th>相关端点</th><th>路径</th><th>认证</th><th>用途</th></tr></thead>
+            <tbody>${relatedRows}</tbody></table></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header><h3>请求字段<span class="hint">未知字段一律 400，不静默吞掉</span></h3>
+          <span class="grow"></span>
+          <span class="note">取值由后端能力矩阵生成</span></header>
+        <div class="table-wrap"><table class="tbl">
+          <thead><tr><th>字段</th><th>类型</th><th>必填</th><th>取值</th><th>默认</th><th>说明</th></tr></thead>
+          <tbody>${fieldRows}</tbody></table></div>
+      </div>
+
+      <div class="split">
+        <div class="box">
+          <header><h3>响应格式</h3></header>
+          <div class="table-wrap"><table class="tbl">
+            <thead><tr><th>format</th><th>Content-Type</th><th>说明</th></tr></thead>
+            <tbody>${respRows}</tbody></table></div>
+        </div>
+        <div class="box">
+          <header><h3>错误码<span class="hint">北向端点 · 完整四键信封</span></h3></header>
+          <div class="table-wrap"><table class="tbl">
+            <thead><tr><th>HTTP / type</th><th>场景</th><th>param</th></tr></thead>
+            <tbody>${errRows}</tbody></table></div>
+        </div>
+      </div>
+
+      <div class="box">
+        <header><h3>已知限制<span class="hint">每条都是实测边界</span></h3>
+          <span class="grow"></span><span class="note">${(d.limits || []).length} 项</span></header>
+        <div class="table-wrap"><table class="tbl">
+          <thead><tr><th>项</th><th>结论</th></tr></thead>
+          <tbody>${limitRows}</tbody></table></div>
+      </div>
+
+      <div class="box">
+        <header><h3>调用示例<span class="hint">默认参数；实际调用替换 input / voice</span></h3>
+          <span class="grow"></span>
+          <span class="note">${esc(location.origin)}</span></header>
+        <div class="pad">
+          ${ttsSnippetBlock('curl', 'curl', snips.curl)}
+          ${ttsSnippetBlock('Python（openai SDK）', 'py', snips.py)}
+          ${ttsSnippetBlock('Node.js 18+', 'js', snips.js)}
+        </div>
+      </div>`;
+
+    refreshTtsVoiceHint();
+    refreshTtsCount();
+    refreshTtsVoiceRows();
+    refreshTtsResult();
   }
 
   // --------------------------------------------------------------- 密钥
@@ -1615,6 +2038,95 @@ playwright install chromium</pre>
           } catch (e) { toast(e.message, 'bad'); }
         }, '确认提交');
     },
+    // ------------------------------------------------------------- 语音合成
+    'tts-reload': async () => {
+      try {
+        const r = await api('/tts/reload', { method: 'POST' });
+        S.tts = await api('/tts');
+        renderTts();
+        const delta = (r.added || []).length || (r.removed || []).length
+          ? `；新增 ${(r.added || []).length}，移除 ${(r.removed || []).length}`
+          : '，无变化';
+        toast(`已重载 ${r.count} 条音色${delta}`, 'ok');
+      } catch (e) { toast(e.message, 'bad'); }
+    },
+    'tts-preview': async () => {
+      if (!S.tts) return;
+      const text = ($('#ttsText').value || '').trim();
+      const voice = ($('#ttsVoice').value || '').trim();
+      const format = $('#ttsFormat').value;
+      const sampleRate = Number($('#ttsSampleRate').value);
+      const speed = Number($('#ttsSpeed').value);
+      if (!text) { toast('请填写要合成的文本', 'bad'); return; }
+      if (!$('#ttsConfirm').checked) { toast('先勾选「真实调用上游」', 'warn'); return; }
+      if (!Number.isFinite(speed) || speed < 0.5 || speed > 2) {
+        toast('语速需在 0.5–2.0 之间', 'bad'); return;
+      }
+      S.ttsForm = { voice, format, sampleRate, speed, text, confirm: true };
+      const btn = document.querySelector('[data-act="tts-preview"]');
+      if (btn) { btn.disabled = true; btn.textContent = '合成中…'; }
+      try {
+        const res = await fetch('/panel/api/tts/preview', {
+          method: 'POST',
+          headers: { 'Authorization': 'Bearer ' + S.key, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            input: text, voice, model: 'seed-audio',
+            response_format: format, sample_rate: sampleRate,
+            speed, confirm: true,
+          }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          const msg = (data && (data.detail
+            || (data.error && data.error.message))) || ('HTTP ' + res.status);
+          throw new Error(typeof msg === 'string' ? msg : '合成失败');
+        }
+        const blob = await res.blob();
+        if (S.ttsAudioUrl) URL.revokeObjectURL(S.ttsAudioUrl);
+        S.ttsAudioUrl = URL.createObjectURL(blob);
+        S.ttsResult = {
+          ok: true, url: S.ttsAudioUrl,
+          voice: voice || S.tts.capabilities.default_voice || '',
+          voiceId: res.headers.get('X-TTS-Voice-Id') || '',
+          model: res.headers.get('X-TTS-Model') || '',
+          format: res.headers.get('X-TTS-Format') || format,
+          sampleRate: Number(res.headers.get('X-TTS-Sample-Rate') || sampleRate),
+          speed: Number(res.headers.get('X-TTS-Speed') || speed),
+          ms: Number(res.headers.get('X-TTS-Elapsed-Ms') || 0),
+          bytes: Number(res.headers.get('X-TTS-Bytes') || blob.size),
+          account: res.headers.get('X-TTS-Account') || '',
+        };
+        refreshTtsResult();
+        toast('合成完成 · ' + S.ttsResult.ms + ' ms', 'ok');
+      } catch (e) {
+        S.ttsResult = { ok: false, message: e.message || '合成失败' };
+        refreshTtsResult();
+        toast(e.message || '合成失败', 'bad');
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '合成并播放'; }
+      }
+    },
+    'tts-use': (name) => {
+      const input = $('#ttsVoice');
+      if (!input) return;
+      input.value = name || '';
+      S.ttsForm.voice = name || '';
+      refreshTtsVoiceHint();
+      input.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      input.focus({ preventScroll: true });
+      toast('已填入：' + name, 'ok');
+    },
+    'tts-copy': (id) => copyText(id || ''),
+    'tts-copy-curl': () => copyText(ttsCurl()),
+    'tts-copy-snippet': (key) => {
+      const pre = $('#ttsSnip_' + key);
+      if (pre) copyText(pre.textContent);
+    },
+    'tts-clear-filter': () => {
+      ['ttsQ', 'ttsGender', 'ttsAge', 'ttsCategory', 'ttsAccent', 'ttsStyle']
+        .forEach((id) => { const el = $('#' + id); if (el) el.value = ''; });
+      refreshTtsVoiceRows();
+    },
   };
 
   function collectPlay(dryRun) {
@@ -1670,6 +2182,22 @@ playwright install chromium</pre>
     if (e.target.id === 'logErrOnly') {
       S.logsErrors = e.target.checked; refresh(true);
     }
+    // ---- 语音合成：筛选器与表单值
+    if (['ttsGender', 'ttsAge', 'ttsCategory', 'ttsAccent', 'ttsStyle'].includes(e.target.id)) {
+      refreshTtsVoiceRows();
+    }
+    if (e.target.id === 'ttsFormat') S.ttsForm.format = e.target.value;
+    if (e.target.id === 'ttsSampleRate') S.ttsForm.sampleRate = Number(e.target.value);
+    if (e.target.id === 'ttsSpeed') S.ttsForm.speed = e.target.value;
+    if (e.target.id === 'ttsConfirm') S.ttsForm.confirm = e.target.checked;
+  });
+
+  // 输入即时过滤（193 条本地过滤，无需请求后端）
+  document.addEventListener('input', (e) => {
+    if (e.target.id === 'ttsText') { S.ttsForm.text = e.target.value; refreshTtsCount(); }
+    if (e.target.id === 'ttsVoice') { S.ttsForm.voice = e.target.value.trim(); refreshTtsVoiceHint(); }
+    if (e.target.id === 'ttsQ') refreshTtsVoiceRows();
+    if (e.target.id === 'ttsSpeed') S.ttsForm.speed = e.target.value;
   });
 
   document.addEventListener('keydown', (e) => {
@@ -1693,6 +2221,7 @@ playwright install chromium</pre>
 
   window.addEventListener('hashchange', async () => {
     if (!S.key) return;
+    stopTtsAudio();               // 离开页面即释放音频 blob，别把几 MB 挂在内存里
     S.loaded = false;
     setChrome();
     $('#view').innerHTML = empty('加载中…');

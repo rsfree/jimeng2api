@@ -25,7 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import api, audio_api, db, panel_api, prompt_api, remote_browser, security
+from . import (api, audio_api, db, panel_api, panel_tts, prompt_api,
+               remote_browser, security)
 from .config import settings
 from .coordinator import coordinator
 from .public_errors import HTTP_CODES, error_body, public_error
@@ -78,6 +79,7 @@ def create_app() -> FastAPI:
     app.include_router(prompt_api.router)
     app.include_router(panel_api.router)
     app.include_router(panel_api.login_router)
+    app.include_router(panel_tts.router)
 
     # ----------------------------------------------------- 远程浏览器 WebSocket
     @app.websocket("/panel/ws/remote")

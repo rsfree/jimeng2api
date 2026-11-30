@@ -383,3 +383,19 @@ pre.code {
   outline: none; touch-action: none;
 }
 #rbCanvas:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* --------------------------------------------------------------- 语音合成 */
+/* 音色表 193 条：容器内滚动 + 表头吸附，页面本身不被拉长 */
+.tts-filters {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.6fr) repeat(5, minmax(104px, 1fr)) auto;
+  gap: 8px; align-items: center;
+}
+.tts-voices { max-height: 560px; overflow: auto; }
+.tts-voices thead th { position: sticky; top: 0; z-index: 2; }
+.audio-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.audio-bar audio { flex: 1 1 280px; min-width: 240px; max-width: 440px; height: 36px; }
+/* 原生播放器跟随主题：暗色下不出现一条刺眼的白条 */
+[data-theme="dark"] .audio-bar audio { color-scheme: dark; }
+@media (max-width: 1180px) { .tts-filters { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .tts-filters { grid-template-columns: 1fr; } }

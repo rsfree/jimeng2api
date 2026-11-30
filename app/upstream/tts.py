@@ -81,6 +81,22 @@ _META_DEFAULT = {
 #: 允许的筛选维度取值，供路由层校验。
 META_DIMENSIONS = ("gender", "age", "accent", "category", "style")
 
+#: 列表排序优先级。按字母序会把 `anime_role` 排到最前，运营视角下
+#: 「通用音色优先」更合理；同一类别内中文音色优先，英文名（bill / callum …）
+#: 排在后面 —— 这套音色的主要使用场景是中文配音。
+CATEGORY_ORDER = {"general": 0, "dialect": 1, "screen_role": 2,
+                  "anime_role": 3, "scenario": 4}
+
+
+def _is_cjk(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
+
+
+def _cjk_lead(name: str) -> int:
+    """首字符是汉字 → 0（排前）。`tvb女声` / `vlog配音` 这类英文打头的
+    也算英文组 —— 面板第一屏应该先出现「上海阿姨」这种纯中文音色。"""
+    return 0 if name[:1] and _is_cjk(name[0]) else 1
+
 
 def load_voice_meta() -> dict[str, dict]:
     try:
@@ -112,7 +128,8 @@ def list_voices(*, gender: str = "", age: str = "", accent: str = "",
         if q and q not in name:
             continue
         out.append(item)
-    out.sort(key=lambda x: (x["category"], x["name"]))
+    out.sort(key=lambda x: (CATEGORY_ORDER.get(x["category"], 9),
+                            _cjk_lead(x["name"]), x["name"]))
     return out
 
 

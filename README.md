@@ -151,6 +151,8 @@ sessionid 只写入本地库，**不回传前端、不打印日志**。
 <td><img src="docs/panel-models.png" alt="模型与档位"></td>
 </tr></table>
 
+![语音合成](docs/panel-tts.png)
+
 | 页面 | 做什么 |
 |---|---|
 | **概览** | 账号/积分/在途/今日成功率；近 7 天趋势；协调器与能力表状态；异常汇总条 |
@@ -159,6 +161,7 @@ sessionid 只写入本地库，**不回传前端、不打印日志**。
 | **用量** | 近 7/14/30 天：请求、成功/失败、积分；按模型/账号/密钥聚合 |
 | **日志** | 请求日志（IP/UA/耗时）+ 上游日志（ret/错误类型/耗时），可只看失败 |
 | **模型与档位** | 实时能力表：模型、分辨率档、张数选项、单价（t2i/i2i）、输入图上限；**模型重定向**（对外名 → 本网关模型，支持批量导入）；**后编辑工具表**（形态 / ability_code / gen_type / 输入约束 / 档位 / 是否要 mask / 取证记录）；**试玩**（默认 dry-run） |
+| **语音合成** | 195 条音色枚举 + 六维筛选（名称/ID 一键复制）；在线试听（真实调用，回显耗时/字节/实际音色 ID/账号）；字段、响应、错误码与已知限制由后端常量生成；改 `data/voices.json` 后一键热重载 |
 | **访问密钥** | 业务 Key / 管理员 Key；额度、已用、请求数；明文只显示一次 |
 | **设置** | 并发、轮询间隔、超时、冷却、低积分线、默认模型；上游站点只读信息 |
 
@@ -422,6 +425,37 @@ curl -s http://127.0.0.1:8300/v1/images/generations \
    必然不够，请用异步端点（`/async/v1/...`）拿 `task_id` 再轮询。
 2. **同步慢不代表失败**。上游在生成期间一直回 `submitted`，直到 48 次轮询后才
    `success` —— 别按图片的耐心判超时。
+
+### 4.4 语音合成（TTS）
+
+`POST /v1/audio/speech` 是独立的 OpenAI 形状端点，**同步返回音频字节**（不是 JSON、
+没有 `task_id`）。取值面以本部署声明为准，不要假设 OpenAI 的参数一定可用：
+
+```bash
+curl -s -X POST http://127.0.0.1:8300/v1/audio/speech \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model":"seed-audio","input":"你好，世界。","voice":"紫薇",
+       "response_format":"mp3","sample_rate":24000,"speed":1.0}' \
+  -o speech.mp3
+```
+
+| 项 | 值 |
+|---|---|
+| 模型 | `seed-audio` / `seed_audio` / `tts-1` / `tts-1-hd`（同一上游模型） |
+| 音色 | **195 条别名 / 193 个唯一 ID**；中文名可直接传，也可传 10–20 位数字 ID |
+| 编码 | `mp3`（默认）/ `wav` / `pcm`；`ogg` / `aac` / `flac` / `opus` 上游拒收 |
+| 采样率 | 8000 / 16000 / 24000（默认）/ 32000 / 44100 / 48000 |
+| 语速 | `speed` 0.5–2.0 倍，越界 400（不钳位） |
+| 字数 | ≤ 1000 字，超长由调用方切段 |
+| 扣费 | **0 积分**（上游试听通道），单次实测 ≈ 2 秒 |
+
+- 自描述：`GET /v1/audio/capabilities`（免鉴权）
+- 音色清单：`GET /v1/audio/voices?gender=&age=&accent=&category=&style=&q=`（免鉴权，
+  带 `facets`，可直接渲染筛选器）
+- 面板「语音合成」页：音色枚举 + 六维筛选 + 在线试听（真实调用，返回耗时/字节/
+  实际音色 ID）+ 字段与错误码表；改完 `data/voices.json` 点「重载音色表」即热生效
+- 完整契约：[`docs/AUDIO-API.md`](docs/AUDIO-API.md)；上游实测：
+  [`docs/UPSTREAM-TTS.md`](docs/UPSTREAM-TTS.md)
 
 ---
 

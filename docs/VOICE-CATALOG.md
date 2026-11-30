@@ -1,6 +1,7 @@
-# 即梦音色目录（195 个）
+# 即梦音色目录（195 条别名 / 193 个唯一 ID）
 
 > 数据来源：`/mweb/v1/feed` 的 `effect_type=209` 素材条目；元数据由 `scripts/build_voice_meta.py` 按名字规则推断，可手工校正后重跑。
+> 195 = 193 个中文音色 + 内置英文别名 `huopo` / `lively-female`（与「活泼女声」同一 ID）。
 > 查询方式：`GET /v1/audio/voices?gender=&accent=&category=&style=&q=`
 
 ## 分布
