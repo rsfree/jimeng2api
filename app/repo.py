@@ -444,12 +444,16 @@ def finish_task(task_id: str, *, images: list[dict], forecast: int | None,
                 status: str = "succeeded",
                 upstream_status: int | None = None) -> None:
     now = db.now()
+    # 产物计量单位随类型变：音频是"段"、视频是"个"、图片是"张"。
+    # 写死"张"会让面板显示"1 张语音"，对账时很难看出产物是什么。
+    kinds = {str(i.get("type") or "image") for i in (images or [])}
+    unit = "段" if kinds == {"audio"} else ("个" if kinds == {"video"} else "张")
     db.execute(
         "UPDATE tasks SET status = ?, images = ?, forecast_credits = "
         "COALESCE(?, forecast_credits), progress = ?, upstream_status = "
         "COALESCE(?, upstream_status), finished_at = ?, updated_at = ? "
         "WHERE id = ?",
-        (status, db.dumps(images), forecast, f"{len(images)} 张",
+        (status, db.dumps(images), forecast, f"{len(images)} {unit}",
          upstream_status, now, now, task_id))
 
 

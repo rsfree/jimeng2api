@@ -178,3 +178,59 @@ POST /panel/api/tts/reload   热重载 data/voices.json
 
 `/tts/preview` 在参数校验失败时**不会选号、也不会请求上游** —— 排错是零成本的。
 
+
+## 11. 异步音频（配音 / 音乐，2026-11-30）
+
+**同一个端点，两种语义。** 触发的判据是 `async: true` **或** `model` 命中异步族；
+老的 `seed-audio` / `seed_audio` / `tts-1` / `tts-1-hd` **仍然走同步**（同步优先，
+否则已经接入的调用会在升级后突然收到 202）。
+
+### 11.1 提交
+
+```
+POST /v1/audio/speech
+{"model": "jimeng-tts", "mode": "tts", "input": "你好", "voice": "活泼女声"}
+→ 202 {"id": "...", "object": "audio.generation", "status": "queued", ...}
+```
+
+| 字段 | 适用 | 取值 |
+|---|---|---|
+| `model` | 全部 | `jimeng-tts` / `jimeng-tts-1.0` / `jimeng-tts-3` / `jimeng-tts-seed` / `jimeng-tts-minimax-28hd` 等 10 个；音乐 `jimeng-music`（未开放的 `jimeng-music-minimax` 需开 `JIMENG2API_AUDIO_EXPERIMENTAL=1`） |
+| `mode` | 全部 | `tts`（默认）/ `dubbing` / `music` / `separate`（音频分离，已实测）；`translate` 暂未开放（缺视频素材来源） |
+| `input` | 全部 | 朗读/配音 ≤1000 字符；音乐 ≤500 字符 |
+| `voice` | **仅 tts** | 同同步端点；配音（dubbing）不要传，传了也会被忽略 |
+| `max_seconds` | 朗读/配音 | 1–180，默认 60。**这是预扣上限**，实际按音频时长结算 |
+| `async` | — | `true` 强制走异步；模型名命中异步族时可省略 |
+| `duration_ms` / `tags` / `lyrics` | 音乐 | 可选；`duration_ms=0` 由上游决定（实测出 150 s） |
+| `reference` | **separate** | 素材数组：`{"vid","duration_ms","name"}` 或直接传 vid 字符串。`vid` 取自本网关音频产物的 `audio[].vid`，**不需要重新上传** |
+| `target_language` | translate | 目前不可用 |
+
+### 11.2 查询
+
+```
+GET /v1/audio/speech/{id}
+→ {"id","object":"audio.generation","status":"queued|running|succeeded|failed",
+   "audio":[{"url","format","duration_s","title"}],"error":null,"poll_url"}
+```
+
+`status` 只有四态，上游状态码不外泄。产物给的是**可直接下载的 URL**，
+不返回上游 `item_id` / `history_id` / `uri`。
+
+### 11.3 计费（实测）
+
+| 场景 | 实际扣费 |
+|---|---|
+| 文本朗读 11 字 / 2.69 s | 1 积分 |
+| 全能配音 9 字 | 1 积分 |
+| 音乐 150 s wav | 6 积分 |
+| 音频分离 150 s → 「人声」轨 | ≈30 积分 |
+
+`extend.amount` 只是预扣上限：页面默认 360 秒 → 扣 360，余额不足直接失败。
+网关默认 `max_seconds=60`，上限 180（上游 `max_total_audio_duration`）。
+
+### 11.4 能力清单
+
+`GET /v1/audio/capabilities` 的 `async` 键给出模型/模式/未开放原因；
+`GET /v1/models` 的 `audio` 数组给出可路由的音频模型（含 `modes` 与 `needs_voice`）。
+
+上游事实与未开放项见 [`UPSTREAM-AUDIO-ASYNC.md`](UPSTREAM-AUDIO-ASYNC.md)。

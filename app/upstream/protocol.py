@@ -275,6 +275,61 @@ def _append_video(out: dict, it: dict) -> bool:
     return True
 
 
+def _append_audio(out: dict, it: dict) -> bool:
+    """音频产物落进 `images[]`，带 `type=audio`。
+
+    音频的树比图片/视频都浅：`item_list[].audio.origin_audio.url`。但上游在
+    不同阶段会换字段（生成中只给 `duration`，完成后才给 `url`），所以这里
+    按多路径探测，并把实际命中的来源写进 `note` —— 抓错字段时能一眼看出。
+
+    返回 True 表示"这一条是音频条目"，即使还没拿到 url：否则生成中的音频
+    会被当成图片继续往下解析，最终得到一条空产物记录。
+    """
+    au = it.get("audio")
+    if not isinstance(au, dict) or not au:
+        return False
+    origin = au.get("origin_audio") if isinstance(au.get("origin_audio"), dict) else {}
+    common = it.get("common_attr") or {}
+    url = ""
+    note = ""
+    for src, cand in (
+        ("origin_audio.url", origin.get("url")),
+        ("audio.url", au.get("url")),
+        ("audio.audio_url", au.get("audio_url")),
+        ("origin_audio.audio_url", origin.get("audio_url")),
+    ):
+        if isinstance(cand, str) and cand.strip():
+            url, note = cand.strip(), f"URL 取自 {src}"
+            break
+    if not url:
+        urls = [u for u in (common.get("item_urls") or []) if u]
+        if urls:
+            url, note = urls[0], "URL 取自 item_urls 兜底"
+    duration_ms = (origin.get("duration_ms") or au.get("duration_ms")
+                   or it.get("duration_ms") or 0)
+    if not url:
+        # 还没生成完：字段齐但没地址。**不追加空 url 条目** —— 否则
+        # `parse_task` 的"成功但无产物"判定会被这条空记录骗过去，
+        # 客户端拿到一个 url="" 的产物。
+        return True
+    out["images"].append({
+        "url": url,
+        "type": "audio",
+        # 上游 `audio.vid` 是 VOD 媒资 ID —— 音色克隆/素材引用要的是它，
+        # 不是下载地址（URL 会过期，vid 不会）。
+        "vid": (au.get("vid") or origin.get("vid") or ""),
+        "format": (origin.get("format") or au.get("format") or "mp3"),
+        "duration_ms": int(duration_ms or 0),
+        "duration_s": round(int(duration_ms or 0) / 1000, 3),
+        "title": (origin.get("title") or au.get("title") or ""),
+        "lyrics": (origin.get("lyrics") or au.get("lyrics") or ""),
+        "item_id": common.get("id"),
+        "history_id": out.get("history_id"),
+        "uri": "", "note": note,
+    })
+    return True
+
+
 def parse_task(submit_id: str, node: dict) -> dict:
     """把 `data[submit_id]` 翻译成统一结构。解析不到产物**不算成功**。"""
     task = node.get("task") or {}
@@ -319,6 +374,8 @@ def parse_task(submit_id: str, node: dict) -> dict:
         # 视频产物在 `video.transcoded_video[<档>]`，与图片不是同一棵树。
         # 取**最高分辨率**那一档：上游会同时给 360p/720p/1080p，都是同一段视频。
         if _append_video(out, it):
+            continue
+        if _append_audio(out, it):
             continue
         img = it.get("image") or {}
         large = img.get("large_images") or []

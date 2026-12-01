@@ -1495,7 +1495,17 @@
     try {
       const t = await api('/tasks/' + id);
       const imgs = (t.images || []).length
-        ? `<div class="imgs">${t.images.map((i) => `<img src="${esc(i.url)}" data-zoom="${esc(i.url)}" alt="" loading="lazy">`).join('')}</div>`
+        ? `<div class="imgs">${t.images.map((i) => {
+            // 产物按 type 分流：音频/视频塞进 <img> 只会得到一个破图图标
+            if (i.type === 'audio') {
+              return `<div class="media-block"><audio controls preload="none" src="${esc(i.url)}"></audio>
+                <div class="note">${esc(i.format || 'mp3')} · ${i.duration_s || 0}s${i.title ? ' · ' + esc(i.title) : ''}</div></div>`;
+            }
+            if (i.type === 'video') {
+              return `<div class="media-block"><video controls preload="none" src="${esc(i.url)}" style="max-width:100%"></video></div>`;
+            }
+            return `<img src="${esc(i.url)}" data-zoom="${esc(i.url)}" alt="" loading="lazy">`;
+          }).join('')}</div>`
         : `<div class="hint-card">暂无产物${t.status === 'failed' ? '：' + esc(t.error) : '，任务可能仍在生成'}</div>`;
       const body = `
         <div class="row" style="margin-bottom:12px">${taskPill(t.status)}
@@ -1503,7 +1513,11 @@
           <span class="grow"></span><span class="note">${esc(t.id)}</span></div>
         <dl class="kv">
           <dt>模型</dt><dd>${esc(t.model)} · ${esc(t.mode)}${(t.extras && t.extras.requested_model) ? ` <span class="tag accent">请求名 ${esc(t.extras.requested_model)}</span>` : ''}</dd>
-          <dt>尺寸</dt><dd>${esc(t.size)} × ${t.count} 张 · ${esc(t.resolution)}</dd>
+          <dt>${t.mode === 'audio' ? '时长' : '尺寸'}</dt><dd>${t.mode === 'audio'
+            ? ((t.images || []).find((i) => i.type === 'audio')?.duration_s
+                ? ((t.images || []).find((i) => i.type === 'audio').duration_s + ' 秒')
+                : '—')
+            : `${esc(t.size)} × ${t.count} 张 · ${esc(t.resolution)}`}</dd>
           <dt>账号</dt><dd>${t.account_id ? '#' + t.account_id : '尚未分配'}</dd>
           <dt>创建</dt><dd>${fmtTime(t.created_at, true)}</dd>
           <dt>开始</dt><dd>${t.started_at ? fmtTime(t.started_at, true) : '—'}</dd>
@@ -1519,7 +1533,7 @@
         ${t.error ? `<div class="field"><label>错误</label><div class="hint-card neg">${esc(t.error)}</div></div>` : ''}
         <div class="field"><label>产物</label>${imgs}</div>`;
       const foot = `
-        <button class="btn" data-act="task-refresh" data-id="${t.id}">刷新图片链接</button>
+        <button class="btn" data-act="task-refresh" data-id="${t.id}">刷新产物链接</button>
         <button class="btn" data-act="task-reconcile" data-id="${t.id}">对账实扣</button>
         ${['queued', 'running', 'submitting'].includes(t.status) ? '' :
           `<button class="btn danger" data-act="task-delete" data-id="${t.id}">删除记录</button>`}`;

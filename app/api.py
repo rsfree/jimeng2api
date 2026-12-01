@@ -25,7 +25,7 @@ from . import db, pool as pool_mod, repo, service
 from .config import settings
 from .coordinator import coordinator
 from .security import require_key
-from .upstream import postedit, video
+from .upstream import audio_async, postedit, video
 from .upstream.errors import JimengError, JimengParamError
 
 router = APIRouter()
@@ -534,6 +534,10 @@ def list_models() -> dict:
         # 视频是**第三套**参数（duration / resolution / ratio），与 data 的
         # size/count、tools 的 mask/ratio 都不是一回事，单开一个键最清楚。
         "videos": video.public_models(include_experimental=settings.video_experimental),
+        # 音频是第四套参数（mode / voice / max_seconds），且**同一个端点两种语义**
+        # （同步字节 vs 异步任务）。清单里单独一组，客户端不会拿它去凑 size/count。
+        "audio": audio_async.models_view(
+            include_experimental=settings.audio_experimental),
     }
 
 

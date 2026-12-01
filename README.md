@@ -457,6 +457,33 @@ curl -s -X POST http://127.0.0.1:8300/v1/audio/speech \
 - 完整契约：[`docs/AUDIO-API.md`](docs/AUDIO-API.md)；上游实测：
   [`docs/UPSTREAM-TTS.md`](docs/UPSTREAM-TTS.md)
 
+#### 异步音频：配音与音乐
+
+同一个端点，加 `async: true` **或**直接用异步模型名 —— 返回 `202` + 任务对象，
+用 `GET /v1/audio/speech/{id}` 查产物。老的 `seed-audio` / `tts-1` 仍走同步（同步优先）。
+
+```bash
+curl -s -X POST http://127.0.0.1:8300/v1/audio/speech \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model":"jimeng-tts","mode":"tts","input":"你好，世界。",
+       "voice":"紫薇","max_seconds":30}'
+# → 202 {"id":"…","status":"queued","poll_url":"/v1/audio/speech/…"}
+
+curl -s http://127.0.0.1:8300/v1/audio/speech/<id> -H "Authorization: Bearer $KEY"
+# → {"status":"succeeded","audio":[{"url":"https://…mp3","duration_s":2.7}]}
+```
+
+| 模式 | 模型 | 说明 |
+|---|---|---|
+| `tts` | `jimeng-tts` 等 10 个 | 文本朗读，必须带 `voice` |
+| `dubbing` | `jimeng-tts` / `jimeng-tts-1.0` | 全能配音，**不需要**音色（模型自己生成声音） |
+| `music` | `jimeng-music` | 提示词 → 一首歌（实测 150 s、带歌词） |
+| `separate` | `jimeng-tts` | 音频分离：`reference` 传音频 `vid`（取自产物 `audio[].vid`），实测产出「人声」轨 |
+
+计费：`max_seconds` 是**预扣上限**（1–180，默认 60），实际按音频时长结算。
+实测：朗读 2.69 s = 1 积分、音乐 150 s = 6 积分。上游事实与未开放项（视频翻译 /
+音频分离 / 音色克隆）见 [`docs/UPSTREAM-AUDIO-ASYNC.md`](docs/UPSTREAM-AUDIO-ASYNC.md)。
+
 ---
 
 ## 5. 架构：五条主线

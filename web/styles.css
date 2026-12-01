@@ -313,6 +313,9 @@ pre.code {
 .kv dd { color: var(--ink); word-break: break-all; font-family: var(--mono); font-size: 12px; }
 .imgs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; }
 .imgs img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); cursor: zoom-in; background: var(--surface-2); }
+/* 音频/视频产物：占满整行，不用图片的方格布局 */
+.imgs .media-block { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; }
+.imgs .media-block audio, .imgs .media-block video { width: 100%; }
 #lightbox { position: fixed; inset: 0; z-index: 95; background: rgba(0,0,0,.86); display: none; place-items: center; padding: 24px; }
 #lightbox.on { display: grid; }
 #lightbox img { max-width: 92vw; max-height: 88vh; border-radius: 10px; }

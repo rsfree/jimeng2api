@@ -59,6 +59,8 @@ class Settings:
     #: 打开等于允许用真实提交去试探上游，会计费 —— 由运维显式授权。
     postedit_experimental: bool
     video_experimental: bool
+    #: 音频实验能力（未实测单价的模型，如 MiniMax Music 3.0）默认关闭
+    audio_experimental: bool
     #: 后编辑提交时 `extend.workspace_id`（作品归属工作区）。0 = 账号默认工作区。
     #: UI 每次生成会新建一个工作区；网关不建（create 的 body 未取证），默认落默认区。
     postedit_workspace: str
@@ -104,6 +106,7 @@ def load() -> Settings:
         coordinator_enabled=_bool("JIMENG2API_COORDINATOR", True),
         postedit_experimental=_bool("JIMENG2API_POSTEDIT_EXPERIMENTAL", False),
         video_experimental=_bool("JIMENG2API_VIDEO_EXPERIMENTAL", False),
+        audio_experimental=_bool("JIMENG2API_AUDIO_EXPERIMENTAL", False),
         postedit_workspace=_env("JIMENG2API_WORKSPACE_ID", "0"),
         base_url=_env("JIMENG_BASE", "https://jimeng.jianying.com"),
         site_origin=_env("JIMENG_ORIGIN", "https://jimeng.jianying.com"),

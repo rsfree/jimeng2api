@@ -26,7 +26,8 @@ import httpx
 from . import db, pool as pool_mod, repo
 from .config import settings
 from .models import ModelSpec, Registry
-from .upstream import video, postedit, protocol, tts, prompt_enhance, subject
+from .upstream import (audio_async, video, postedit, protocol, tts,
+                       prompt_enhance, subject)
 from .upstream.errors import JimengError, JimengParamError
 
 log = logging.getLogger("jimeng2api.service")
@@ -368,7 +369,9 @@ def estimate_credits(spec: ModelSpec, resolution: str, count: int,
                      mode: str) -> int | None:
     # 后编辑按"次"计价，common_config 里没有它的单价表 —— 宁可报未知，
     # 也不拿 t2i 的单价乘一遍（那会把预算做错）。
-    if mode == "postedit":
+    # 音频同理：真实扣费按产物秒数结算，预算是提交时给的上限（max_seconds），
+    # 不能用图片单价推。
+    if mode in ("postedit", "audio"):
         return None
     unit = spec.price(resolution, "i2i" if mode == "i2i" else "t2i")
     if unit is None:
@@ -523,6 +526,122 @@ def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
     )
 
 
+def _voice_name_for(voice_id: str) -> str:
+    """音色 ID → 中文展示名。上游要 `voice_name` 与 `id_info.id` 同时给。"""
+    cjk = [k for k, v in tts.VOICES.items()
+           if v == voice_id and any("\u4e00" <= ch <= "\u9fff" for ch in k)]
+    return sorted(cjk, key=len)[0] if cjk else ""
+
+
+def _create_audio_task(*, api_key_id: int | None, model: str, mode: str,
+                       text: str, voice: str, response_format: str,
+                       sample_rate: int, speed: float, max_seconds: int,
+                       materials: list[dict] | None = None,
+                       target_language: str = "", duration_ms: int = 0,
+                       tags: list[str] | None = None, lyrics: str = "",
+                       workspace_id: int = 0) -> dict:
+    """建音频任务（异步）。参数边界与计费上限都在这里收口。
+
+    **不与图片共用 `resolve_request`**：音频没有 size/张数/分辨率，硬套会把
+    默认 2048×2048 带到音频草稿里。校验全部走 `audio_async` 与 `tts` 的
+    既有白名单，错误信息带 `param`，路由层原样回 400。
+    """
+    try:
+        am, md = audio_async.resolve(model, mode)
+    except audio_async.AudioParamError as e:
+        raise JimengParamError(str(e), kind="param") from e
+    if am.experimental and not settings.audio_experimental:
+        log.info("音频模型未启用：%s（%s）", am.key, am.name)
+        raise JimengParamError(f"{am.name} 当前未开放（实验能力）", kind="param")
+
+    body_text = str(text or "").strip()
+    if md == audio_async.MODE_MUSIC:
+        if not body_text:
+            raise JimengParamError("音乐生成必须给 prompt（风格/主题描述）",
+                                   kind="param")
+        if len(body_text) > 500:
+            raise JimengParamError("音乐 prompt 上限 500 字符", kind="param")
+    elif md == audio_async.MODE_SEPARATE:
+        # 分离的 input 是可选提示词（实测传「分离人声」会产出同名音轨）
+        if len(body_text) > 200:
+            raise JimengParamError("分离提示词上限 200 字符", kind="param")
+    else:
+        if not body_text:
+            raise JimengParamError("input 不能为空", kind="param")
+        # 配音/朗读按音频分钟计费，文本上限沿用同步 TTS 的实测值
+        if len(body_text) > tts.MAX_CHARS:
+            raise JimengParamError(
+                f"input 长度 {len(body_text)} 超过 {tts.MAX_CHARS} 字符，请自行切段",
+                kind="param")
+
+    voice_id = voice_name = ""
+    if audio_async.needs_voice(md):
+        voice_id = tts.resolve_voice(voice)
+        voice_name = _voice_name_for(voice_id)
+
+    fmt, _media = tts.resolve_format(response_format or tts.DEFAULT_FORMAT)
+    if int(sample_rate) not in tts.SAMPLE_RATES:
+        raise JimengParamError(
+            f"不支持的 sample_rate {sample_rate}，可用：{list(tts.SAMPLE_RATES)}",
+            kind="param")
+    rate = tts.speed_to_rate(speed)
+
+    secs = int(max_seconds or audio_async.DEFAULT_MAX_SECONDS)
+    # 分离的计费上限必须覆盖素材时长：预扣不足会让任务在结算阶段失败。
+    if md == audio_async.MODE_SEPARATE and mats:
+        need = -(-int(mats[0].get("duration_ms") or 0) // 1000)   # ceil
+        if need > secs:
+            secs = min(audio_async.MAX_SECONDS_LIMIT, need)
+    if secs < 1 or secs > audio_async.MAX_SECONDS_LIMIT:
+        raise JimengParamError(
+            f"max_seconds 需在 1–{audio_async.MAX_SECONDS_LIMIT} 之间"
+            "（提交时按此上限预扣积分）", kind="param")
+
+    mats = [m for m in (materials or []) if isinstance(m, dict) and m.get("vid")]
+    source_material: dict | None = None
+    if md == audio_async.MODE_SEPARATE:
+        if not mats:
+            raise JimengParamError(
+                "音频分离必须给 reference：一个 {vid, duration_ms, name} 素材"
+                "（vid 可来自本网关音频产物的 `audio[].vid`）", kind="param")
+        source_material = audio_async.build_material(
+            kind=audio_async.MATERIAL_AUDIO, vid=str(mats[0]["vid"]),
+            duration_ms=int(mats[0].get("duration_ms") or 0),
+            name=str(mats[0].get("name") or ""))
+    elif md == audio_async.MODE_TRANSLATE:
+        raise JimengParamError(
+            audio_async.DISABLED_REASON[audio_async.MODE_TRANSLATE], kind="param")
+
+    degradations: list[str] = []
+    if md == audio_async.MODE_MUSIC and int(duration_ms or 0) > 0:
+        degradations.append("音乐时长由上游按档位决定，duration_ms 仅作提示")
+    if md == audio_async.MODE_TRANSLATE and not target_language:
+        degradations.append("未指定 target_language，按上游默认（中文）处理")
+
+    task = repo.create_task(
+        task_id=str(uuid.uuid4()), api_key_id=api_key_id, mode="audio",
+        model=am.key, prompt=body_text, negative_prompt="", size="",
+        width=0, height=0, resolution="", count=1, seed=None,
+        image_uris=[], mask_uri="", degradations=degradations,
+        extras={"audio": {
+            "mode": md, "voice_id": voice_id, "voice_name": voice_name,
+            "format": fmt, "sample_rate": int(sample_rate),
+            "speech_rate": rate, "max_seconds": secs,
+            "materials": mats, "source_material": source_material,
+            "target_language": (target_language or "").strip(),
+            "duration_ms": int(duration_ms or 0), "tags": list(tags or []),
+            "lyrics": lyrics or "", "workspace_id": int(workspace_id or 0),
+        }},
+    )
+    task["degradations"] = degradations
+    return task
+
+
+def create_audio_task(**kwargs) -> dict:
+    """公开入口：北向异步音频建任务（只落库，提交由协调器完成）。"""
+    return _create_audio_task(**kwargs)
+
+
 def _create_postedit_task(*, api_key_id: int | None, model: str, prompt: str,
                           size: str, count: int, resolution: str,
                           images: list[str], mask: str | None,
@@ -661,6 +780,12 @@ def create_task(*, api_key_id: int | None, model: str, prompt: str,
                 duration: int | None = None,
                 extras: dict | None = None) -> dict:
     refs = [x for x in (images or []) if x]
+    if audio_async.is_audio_model(model):
+        # 音频模型与图片不是一套参数（没有 size/张数/分辨率），混进来只会
+        # 得到一句"未知模型"。直接指路，避免调用方在 /v1/images 里试半天。
+        raise JimengParamError(
+            f"{model} 是音频模型：请用 POST /v1/audio/speech（传 async=true 或直接用该模型名）",
+            kind="param")
     # 别名先归一：否则直接调本函数（脚本/测试）时，别名指向后编辑能力会被
     # 当成生成模型送进 resolve_request，报一个误导性的"未知模型"。
     model = resolve_redirect(model) if model else model
@@ -963,6 +1088,30 @@ def _submit(account_id: int, task: dict, uris: list[str]) -> str:
             resolution=task["resolution"] or vm.resolutions[0],
             aspect_ratio=ex.get("aspect_ratio") or "16:9",
             first_frame=first, end_frame=end)
+    if task["mode"] == "audio":
+        ex = (task.get("extras") or {}).get("audio") or {}
+        am = audio_async.get(task["model"])
+        if am is None:
+            raise JimengParamError(f"未知音频模型 {task['model']!r}", kind="param")
+        res_mode = str(ex.get("mode") or am.modes[0])
+        return rt.client.submit_audio(
+            model=am, mode=res_mode,
+            submit_id=task["id"], text=task.get("prompt") or "",
+            voice_id=str(ex.get("voice_id") or ""),
+            voice_name=str(ex.get("voice_name") or ""),
+            audio_format=str(ex.get("format") or "mp3"),
+            sample_rate=int(ex.get("sample_rate") or 24000),
+            speech_rate=int(ex.get("speech_rate") or 0),
+            materials=ex.get("materials") or [],
+            target_language=str(ex.get("target_language") or ""),
+            duration_ms=int(ex.get("duration_ms") or 0),
+            tags=ex.get("tags") or [],
+            lyrics=str(ex.get("lyrics") or ""),
+            source_material=ex.get("source_material"),
+            prompt=(task.get("prompt") or "") if res_mode == audio_async.MODE_SEPARATE else "",
+            max_seconds=int(ex.get("max_seconds")
+                            or audio_async.DEFAULT_MAX_SECONDS),
+            workspace_id=int(ex.get("workspace_id") or 0))
     if task["mode"] == "i2i":
         return rt.client.submit_i2i(
             prompt=task["prompt"], image_uris=uris, model=task["model"],

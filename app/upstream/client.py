@@ -21,7 +21,7 @@ from typing import Any, Callable, Sequence
 
 import httpx
 
-from . import postedit, video, protocol
+from . import postedit, video, protocol, audio_async
 from .errors import (JimengError, JimengNetworkError, raise_for_ret)
 from .sign import sign_headers
 
@@ -294,6 +294,44 @@ class JimengClient:
             first_frame=first_frame, end_frame=end_frame)
         self._post(PATH_SUBMIT, body, task_id=submit_id)
         return submit_id
+
+    def submit_audio(self, *, model, mode: str, submit_id: str, text: str = "",
+                     voice_id: str = "", voice_name: str = "",
+                     audio_format: str = "mp3", sample_rate: int = 24000,
+                     speech_rate: int = 0,
+                     materials: list[dict] | None = None,
+                     target_language: str = "", duration_ms: int = 0,
+                     tags: list[str] | None = None, lyrics: str = "",
+                     max_seconds: int = audio_async.DEFAULT_MAX_SECONDS,
+                     workspace_id: int = 0,
+                     source_material: dict | None = None,
+                     prompt: str = "") -> str:
+        """音频提交（`audio_base_component`）。异步：返回的是 `submit_id`。
+
+        与图片/视频同一个端点，草稿是第三棵树（见 `app/upstream/audio_async.py`）。
+        计费在 `extend.m_video_commerce_info_list[].amount`（预扣上限）。
+        """
+        body = audio_async.build_submit_body(
+            model=model, mode=mode, submit_id=submit_id, aid=str(self.aid),
+            text=text, voice_id=voice_id, voice_name=voice_name,
+            audio_format=audio_format, sample_rate=sample_rate,
+            speech_rate=speech_rate, materials=materials,
+            target_language=target_language, duration_ms=duration_ms,
+            tags=tags, lyrics=lyrics, max_seconds=max_seconds,
+            workspace_id=workspace_id, source_material=source_material,
+            prompt=prompt)
+        self._post(PATH_SUBMIT, body, task_id=submit_id)
+        return submit_id
+
+    def audio_config(self) -> dict:
+        """`audio_generate/get_common_config`（免费只读）：模型、模式、音色。
+
+        `scene_list` 是 **snake_case**（抓包 2026-11-30：`{"scene_list":["song",
+        "tts","marketing"]}`）；写成 camelCase 或空数组都会被上游回 `ret=1000`。
+        """
+        return self._post(audio_async.PATH_AUDIO_CONFIG,
+                          {"scene_list": ["song", "tts", "marketing"]},
+                          extra_q={"needCache": "true", "needRefresh": "false"})
 
     def submit_t2i(self, *, prompt: str, model: str, count: int, width: int,
                    height: int, submit_id: str, seed: int | None = None,

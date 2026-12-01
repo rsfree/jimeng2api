@@ -19,8 +19,9 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
-from . import db, login_assistant, models, pool as pool_mod, remote_browser, repo, service
-from .upstream import postedit, video
+from . import (db, login_assistant, models, pool as pool_mod,
+               remote_browser, repo, service)
+from .upstream import audio_async, postedit, video
 from .config import settings
 from .coordinator import coordinator
 from .security import require_admin
@@ -585,6 +586,10 @@ def _models_payload(reg: models.Registry) -> dict:
         "default_model": repo.runtime_config()["default_model"],
         "tools": postedit.panel_models(),
         "videos": video.panel_models(),
+        # 音频是第四套参数，且**同步/异步共用一个端点**。面板全列（含实验能力），
+        # 运维要能看到"有哪些"与"哪些没开放"，与业务端 /v1/models 的过滤规则不同。
+        "audio": audio_async.models_view(include_experimental=True),
+        "audio_disabled_modes": dict(audio_async.DISABLED_REASON),
         "unsupported": dict(postedit.UNSUPPORTED),
         "redirects": service.redirect_views(reg),
         "redirect_targets": service.redirect_target_options(reg),
