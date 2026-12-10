@@ -25,8 +25,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from . import (api, audio_api, db, panel_api, panel_tts, prompt_api,
-               remote_browser, security)
+from . import (api, ark_video, audio_api, db, panel_api, panel_tts,
+               prompt_api, remote_browser, security)
 from .config import settings
 from .coordinator import coordinator
 from .public_errors import HTTP_CODES, error_body, public_error
@@ -75,6 +75,7 @@ def create_app() -> FastAPI:
                   docs_url="/docs", redoc_url=None, lifespan=lifespan)
 
     app.include_router(api.router)
+    app.include_router(ark_video.router)
     app.include_router(audio_api.router)
     app.include_router(prompt_api.router)
     app.include_router(panel_api.router)
@@ -192,6 +193,16 @@ def create_app() -> FastAPI:
         return response
 
     # ----------------------------------------------- 错误：客户端面只出标准码
+    @app.exception_handler(ark_video.ArkError)
+    async def ark_error_handler(_: Request,
+                                exc: ark_video.ArkError) -> JSONResponse:
+        """方舟协议的专用信封：code/type/param 是客户端分支依据。
+
+        不能走 `public_errors` 那套稳定码 —— 两套协议的错误词表不同，
+        混用会让方舟客户端永远落进 default 分支。
+        """
+        return JSONResponse(status_code=exc.status, content=exc.body())
+
     @app.exception_handler(JimengError)
     async def jimeng_error_handler(_: Request, exc: JimengError) -> JSONResponse:
         status, code, message = public_error(exc)

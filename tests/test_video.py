@@ -179,6 +179,15 @@ def test_first_frame_is_flat_node_not_image_component():
     assert gi["end_frame_image"]["image_uri"] == "tos-cn-i-y"
 
 
+def test_end_frame_is_model_dependent():
+    """1.0 系列没有 end_frame 输入，两张图必须在建任务时拒。"""
+    with pytest.raises(JimengParamError) as e:
+        service.create_task(
+            api_key_id=None, model="视频1.0", prompt="首尾帧", size="", count=1,
+            images=["https://a/1.png", "https://a/2.png"])
+    assert "不支持尾帧" in str(e.value)
+
+
 def test_video_accepts_at_most_two_images():
     t = service.create_task(
         api_key_id=None, model="视频生成", prompt="猫", size="", count=1,

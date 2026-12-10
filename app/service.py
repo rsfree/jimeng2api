@@ -474,7 +474,8 @@ def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
                        resolution: str, duration: int | None,
                        ratio: str,
                        images: Sequence[str] | None = None,
-                       references: Sequence[str] | None = None) -> dict:
+                       references: Sequence[str] | None = None,
+                       extra: dict | None = None) -> dict:
     """建视频任务。参数边界来自 `/mweb/v1/video_generate/get_common_config`。
 
     两条图通道**互斥**：
@@ -526,6 +527,9 @@ def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
         raise JimengParamError(
             "视频最多两张图：第 1 张作首帧、第 2 张作尾帧（多传无意义）",
             kind="param")
+    if len(frames) > 1 and not vm.supports_end_frame:
+        raise JimengParamError(
+            f"{vm.name} 不支持尾帧；只能传 1 张作首帧", kind="param")
 
     refs = [x for x in (references or []) if x]
     if refs and frames:
@@ -549,7 +553,8 @@ def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
         image_uris=frames, mask_uri="",
         degradations=degradations,
         extras={"video": {"duration_ms": sec * 1000, "aspect_ratio": asp,
-                          "duration_s": sec, "references": refs}},
+                          "duration_s": sec, "references": refs}}
+               | (extra or {}),
     )
 
 
@@ -829,7 +834,7 @@ def create_task(*, api_key_id: int | None, model: str, prompt: str,
         return _create_video_task(
             api_key_id=api_key_id, model=model, prompt=prompt,
             resolution=resolution, duration=duration, ratio=ratio,
-            images=refs, references=ref_images)
+            images=refs, references=ref_images, extra=extras)
     # 后编辑与 t2i/i2i 的草稿结构不同（无 core_param），先分流再解析模型
     if postedit.is_postedit(model):
         return _create_postedit_task(

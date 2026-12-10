@@ -80,6 +80,9 @@ class VideoModel:
     #: 单次时长上限（秒）。全局 config 是 15s，但 **HappyWan 的模型级滑杆
     #: 给到 45s**（display_info 也写 4s–45s）—— 拿全局值套会把能力砍掉 2/3。
     max_duration_s: int = 15
+    #: 是否支持尾帧。`input_media_type` 没有 `end_frame` 的模型（1.0 系列、
+    #: HappyHorse 两代）传尾帧不会报错，只会静默无效 —— 所以在入口拒。
+    supports_end_frame: bool = True
 
 
 #: 能力表：2026-12-10 抓 `video_generate/get_common_config` 的 `options`。
@@ -130,10 +133,10 @@ MODEL_CAPS: dict[str, dict] = {
         "ref_images": 50, "ref_videos": 10, "ref_audios": 10, "ref_total": 70},
     # HappyHorse / Vidu：只做图参考，没有视频/音频参考
     "dreamina_happyhorse_v1_1": {
-        "resolutions": ("720p", "1080p"),
+        "resolutions": ("720p", "1080p"), "supports_end_frame": False,
         "ref_images": 9, "ref_videos": 0, "ref_audios": 0, "ref_total": 9},
     "dreamina_happyhorse_v1_0": {
-        "resolutions": ("720p", "1080p"),
+        "resolutions": ("720p", "1080p"), "supports_end_frame": False,
         "ref_images": 9, "ref_videos": 0, "ref_audios": 0, "ref_total": 9},
     "dreamina_vidu_q3": {
         "resolutions": ("720p", "1080p"),
@@ -143,9 +146,9 @@ MODEL_CAPS: dict[str, dict] = {
         "ref_images": 7, "ref_videos": 0, "ref_audios": 0, "ref_total": 7},
     # 1.0 只有 prompt / first_frame，没有统一编辑
     "dreamina_ic_generate_video_model_vgfm_3.0_pro": {
-        "resolutions": ("1080p",)},
+        "resolutions": ("1080p",), "supports_end_frame": False},
     "dreamina_ic_generate_video_model_vgfm_3.0_fast": {
-        "resolutions": ("720p", "1080p")},
+        "resolutions": ("720p", "1080p"), "supports_end_frame": False},
 }
 
 #: 分两批：
@@ -282,6 +285,8 @@ for _m in _RAW_MODELS:
         ref_audios=int(_caps.get("ref_audios") or 0),
         ref_total=int(_caps.get("ref_total") or 0),
         max_duration_s=int(_caps.get("max_duration_s") or _m.max_duration_s),
+        supports_end_frame=bool(_caps.get(
+            "supports_end_frame", _m.supports_end_frame)),
     )
 
 ALIASES: dict[str, str] = {}

@@ -21,6 +21,8 @@ def test_health_and_models_are_public(client):
     assert models["object"] == "list"
     # `/v1/models` 只出对外别名：上游 model_req_key 是成本结构，不能漏
     assert models["data"], "能力清单不应为空"
+    assert models["video_endpoints"]["create"].endswith(
+        "/contents/generations/tasks")
     assert all(not m["id"].startswith("high_aes_") for m in models["data"])
     assert any(m["default"] for m in models["data"])
     assert client.get("/v1/credits").status_code == 401

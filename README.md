@@ -457,6 +457,35 @@ HappyWan 已实测转正（480P / 请求 4s，产物 854×480、4.05s，扣 **20
 2. **同步慢不代表失败**。上游在生成期间一直回 `submitted`，直到 48 次轮询后才
    `success` —— 别按图片的耐心判超时。
 
+### 4.3.1 方舟协议入口（推荐给标准客户端）
+
+视频另有**方舟原生形状**的入口，`content[].role` 直接表达首帧 / 尾帧 / 参考图，
+不再借用 `image` 数组的下标：
+
+```bash
+# 创建：只回 {"id"}
+curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model":"视频2.5","content":[{"type":"text","text":"图1 走进图2"}],
+       "resolution":"720p","ratio":"16:9","duration":5}'
+
+# 查询：六态任务对象
+curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks/$ID \
+  -H "Authorization: Bearer $KEY"
+```
+
+| 场景 | `content[]` 写法 |
+|---|---|
+| 文生视频 | 一条 `text` |
+| 首帧 | 1 张图 `role=first_frame`（单图可省略 role） |
+| 首尾帧 | 两张都显式：`first_frame` + `last_frame` |
+| 全能参考 | 每张 `role=reference_image`（与首/尾帧互斥） |
+
+`/api/v3/contents/generations/tasks` 是同一实现的别名，兼容方舟原生 base URL。
+不支持的字段（`generate_audio` / `callback_url` / `watermark=false` / `ratio=adaptive` 等）
+一律 **400 + `error.warnings[]`**，不静默丢。完整字段表与状态/错误映射见
+[`docs/ARK-VIDEO.md`](docs/ARK-VIDEO.md)。
+
 ### 4.4 语音合成（TTS）
 
 `POST /v1/audio/speech` 是独立的 OpenAI 形状端点，**同步返回音频字节**（不是 JSON、

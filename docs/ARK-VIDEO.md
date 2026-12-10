@@ -1,0 +1,165 @@
+# 方舟视频协议出口（`contents/generations/tasks`）
+
+> 状态：**已实现，未部署**（2026-12-10）。契约方向以 skill `video-adapter` 的
+> canonical 为准：方舟原生协议就是目标，不是自造的中间格式。
+> 旧的 `/v1/images/generations` 视频入口保留，不做破坏性下线。
+
+## 1. 端点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| `POST` | `/v1/contents/generations/tasks` | 创建任务，**只回 `{"id"}`** |
+| `GET` | `/v1/contents/generations/tasks/{id}` | 查询任务（六态对象） |
+| `POST/GET` | `/api/v3/contents/generations/tasks...` | 同一实现的别名，兼容方舟原生 base URL |
+
+列表 / 取消删除 / 回调**未实现**：路由 404，不返回空列表、不假装接受
+`callback_url`（传了就是 400）。
+
+## 2. 创建请求
+
+```bash
+curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{
+    "model": "视频2.5",
+    "content": [{"type":"text","text":"图1 的人物走进图2 的场景"}],
+    "resolution": "720p", "ratio": "16:9", "duration": 5
+  }'
+```
+
+响应（HTTP **200**，不是 201/202）：
+
+```json
+{"id": "5f0c…"}
+```
+
+### 2.1 `content[].role` 的三类场景（互斥）
+
+| 场景 | 写法 | 落到内部 |
+|---|---|---|
+| 首帧 | 1 张 `first_frame`，或单图省略 `role` | `image_uris=[url]` |
+| 首尾帧 | 两张都显式：`first_frame` + `last_frame` | `image_uris=[first,last]` |
+| 全能参考 | 每张都 `reference_image` | `reference=[...]` |
+
+混用（参考图 + 首/尾帧）→ 400 `param=content[].role`；
+两张图都省略 role → 400（语义含糊，不猜）。
+
+```json
+{
+  "model": "视频2.5",
+  "content": [
+    {"type":"text","text":"让两个主体同框"},
+    {"type":"image_url","image_url":{"url":"https://…/a.jpg"},"role":"reference_image"},
+    {"type":"image_url","image_url":{"url":"https://…/b.jpg"},"role":"reference_image"}
+  ]
+}
+```
+
+## 3. 支持面（与 canonical 的差异全部显式 400）
+
+| 字段 | 处置 |
+|---|---|
+| `model` / `content` / `resolution` / `ratio` / `duration` | ✅ 支持；取值按模型能力表校验，**越界 400，不吸附** |
+| `seed` | 仅 `-1`（随机）；固定种子未实现 |
+| `priority` | 仅 `0`；插队未实现 |
+| `service_tier` | 仅 `default`；`flex` 未实现 |
+| `output_format` | 仅 `mp4`；`mov` 未实现 |
+| `watermark` | 仅 `true`（产物固定带 AIGC 水印）；`false` 无法满足 |
+| `omni_reference_task_type` | 仅 `auto`；`reference/edit/extend` 未实现 |
+| `safety_identifier` | ✅ 接收、落库、查询时回显；不改变生成 |
+| `generate_audio` / `frames` / `camera_fixed` / `return_last_frame` / `draft` / `tools` / `execution_expires_after` / `callback_url` | ❌ 400 `InvalidParameter.UnsupportedParameter`，`error.warnings[]` 列出全部未支持项 |
+| 未知 vendor extras | ❌ 400：方舟允许透传，但本部署的上游草稿没有对应字段，静默丢等于假能力 |
+| `content[].type` | 仅 `text` + `image_url`；`video_url` / `audio_url` / `draft_task` 未实现 |
+| `ratio=adaptive` | ❌ 400（网页草稿只认固定比例；静默换比例会改画面与账单） |
+| `duration=-1` | ❌ 400（本部署要求明确时长） |
+
+**文本是必需的**：本部署的网页上游草稿要求 prompt，`content` 里至少要有一项
+非空 `text`。方舟 canonical 允许「纯图无文」，这里属于部署限制，不是协议规定。
+
+**2.5 的 30s+ 长视频未接**：官方走独立的 `long_video_input`（30–180s），
+与普通 4–15s 不是同一套参数；本部署对 2.5 的 `duration` 上限仍是 15s，
+传 30 会 400，不会悄悄降成 15s。
+
+## 4. 查询响应
+
+```json
+{
+  "id": "5f0c…",
+  "model": "视频2.5",
+  "status": "succeeded",
+  "content": {"video_url": "https://…/x.mp4"},
+  "created_at": 1796900000,
+  "updated_at": 1796900180,
+  "duration": 5,
+  "resolution": "720p",
+  "ratio": "16:9",
+  "framespersecond": 24,
+  "usage": {"credits": 76}
+}
+```
+
+| 规则 | 实现 |
+|---|---|
+| `content` | **仅 `succeeded` 存在**；非终态/失败是键缺失，不是 `null` |
+| `error` | **仅 `failed` 存在**；成功时键缺失 |
+| `usage` | 本部署拿不到上游 token 用量，只回真实积分 `usage.credits`（vendor 扩展），**不编 token** |
+| 时长 | 终态回产物实际时长（上游会把 4s 取整成 5s） |
+| `model` | 回显客户端原名（别名不换成上游 key） |
+
+### 4.1 状态映射
+
+| 内部 | 方舟 |
+|---|---|
+| `queued` / `submitting` | `queued` |
+| `running` | `running` |
+| `succeeded` | `succeeded` |
+| `failed` | `failed` |
+| `failed` + `error_kind=timeout` | `expired` |
+
+### 4.2 失败码映射
+
+| 内部 `error_kind` | 方舟 `error.code` | HTTP 语义 |
+|---|---|---|
+| `content` | `OutputVideoSensitiveContentDetected.PolicyViolation` | 客户端改提示词/素材 |
+| `param` | `InvalidParameter` | 客户端改请求 |
+| `quota` | `AccountOverdueError` | 服务方额度 |
+| `auth` | `AuthenticationError` | 服务方凭证 |
+| `rate` | `RateLimitExceeded` | 退避重试 |
+| 其它 | `InternalServiceError` + `error.upstream` 原样归因 | 上游故障，不丢原始码 |
+
+查询 `failed` 的任务仍返回 **HTTP 200**（任务对象里带 `error`）——
+方舟的 HTTP 码表达「查询是否成功」，不表达「任务是否成功」。
+
+## 5. 与 `video-adapter` skill 的对拍（2026-12-10）
+
+已按 skill 的 canonical 实现并通过其自带校验器：
+
+| 检查 | 结果 |
+|---|---|
+| `createResponse`（只有 `id`） | ✅ schema OK |
+| `videoTask` 的 queued / running / succeeded / failed / expired | ✅ 六个样本全部 schema OK |
+| `videoRequest` 的文生 / 首帧 / 首尾帧 / 参考图样本 | ✅ 全部 schema OK |
+| 判定顺序 `content → model → 场景互斥 → 取值域` | ✅ 已按此顺序，错误 `param` 指向正确字段 |
+| 不支持字段的码 | ✅ `InvalidParameter.UnsupportedParameter` + `warnings[]` |
+
+**未实现 / 有意差异**（不是"忘了"，是这条上游做不到，全部显式 400 或文档化）：
+
+| 项 | 状态 |
+|---|---|
+| 列表 / 取消删除 / 回调 | 未实现；路由 404，回调参数 400 |
+| `video_url` / `audio_url` / `draft_task` 参考 | 未实现（只收 text + image_url） |
+| 纯图无文 | 不支持（上游草稿要求 prompt） |
+| `generate_audio` / `frames` / `camera_fixed` / `return_last_frame` / `draft` / `tools` / `execution_expires_after` | 未实现，400 |
+| `seed≠-1` / `priority≠0` / `service_tier=flex` / `output_format=mov` / `watermark=false` / `ratio=adaptive` / `duration=-1` | 未实现，400 |
+| `usage` token 用量 | 上游网页不返回，只回 `usage.credits`；不编 token |
+| **产物转存** | **未做**：`content.video_url` 仍是上游 24h 临时地址，过期会 404；这是当前最大的未闭合项 |
+| 重复 `POST` 指纹告警 | 未做；客户端重复提交仍会建两个任务（上游无幂等键） |
+
+## 6. 与旧入口的关系
+
+| 入口 | 适合 |
+|---|---|
+| `/v1/contents/generations/tasks` | 方舟 / Seedance SDK、标准视频客户端（**推荐**） |
+| `/v1/images/generations` + `image` / `reference` | 已有调用方、把视频塞进图片任务表的场景（保留） |
+
+两者共用同一个任务队列、同一个账号池、同一套计费对账。

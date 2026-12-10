@@ -544,6 +544,12 @@ def list_models() -> dict:
         # 视频是**第三套**参数（duration / resolution / ratio），与 data 的
         # size/count、tools 的 mask/ratio 都不是一回事，单开一个键最清楚。
         "videos": video.public_models(include_experimental=settings.video_experimental),
+        # 标准客户端按方舟协议接入；旧 images 入口只留给存量调用方
+        "video_endpoints": {
+            "create": "/v1/contents/generations/tasks",
+            "get": "/v1/contents/generations/tasks/{id}",
+            "ark_alias": "/api/v3/contents/generations/tasks",
+        },
         # 音频是第四套参数（mode / voice / max_seconds），且**同一个端点两种语义**
         # （同步字节 vs 异步任务）。清单里单独一组，客户端不会拿它去凑 size/count。
         "audio": audio_async.models_view(
