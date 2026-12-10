@@ -105,6 +105,7 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
 | `usage` | 本部署拿不到上游 token 用量，只回真实积分 `usage.credits`（vendor 扩展），**不编 token** |
 | 时长 | 终态回产物实际时长（上游会把 4s 取整成 5s） |
 | `model` | 回显客户端原名（别名不换成上游 key） |
+| `content.video_url` 寿命 | 上游临时地址，约 **24 小时**；本部署**不转存**，过期 404。调用方要在有效期内下载或自行落盘 |
 
 ### 4.1 状态映射
 
@@ -152,7 +153,7 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
 | `generate_audio` / `frames` / `camera_fixed` / `return_last_frame` / `draft` / `tools` / `execution_expires_after` | 未实现，400 |
 | `seed≠-1` / `priority≠0` / `service_tier=flex` / `output_format=mov` / `watermark=false` / `ratio=adaptive` / `duration=-1` | 未实现，400 |
 | `usage` token 用量 | 上游网页不返回，只回 `usage.credits`；不编 token |
-| **产物转存** | **未做**：`content.video_url` 仍是上游 24h 临时地址，过期会 404；这是当前最大的未闭合项 |
+| **产物转存** | **按部署决定不做**：`content.video_url` 直接回上游临时地址（约 24h），客户端需在有效期内取走；不是缺陷，是这条部署的产品选择 |
 | 重复 `POST` 指纹告警 | 未做；客户端重复提交仍会建两个任务（上游无幂等键） |
 
 ## 6. 与旧入口的关系
