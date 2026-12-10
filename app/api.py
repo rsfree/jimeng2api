@@ -56,6 +56,11 @@ class GenerateRequest(BaseModel):
     negative_prompt: str = ""
     seed: int | None = None
     image: str | list[str] | None = None
+    reference: str | list[str] | None = Field(
+        default=None,
+        description=("全能参考图（视频）：1..N 张，按顺序绑定图1、图2…。"
+                     "与 image（首/尾帧）互斥；上限随模型：2.0=9、2.5 Flash=10、"
+                     "2.5=30，见 /v1/models 的 reference.images"))
     mask: str | None = Field(
         default=None,
         description="局部重绘 / 消除笔要它（白=改、黑=留，与原图同尺寸）；其它能力忽略并标注")
@@ -292,6 +297,11 @@ def _payload(req: GenerateRequest) -> dict:
         images = [req.image] if req.image else []
     elif isinstance(req.image, list):
         images = [x for x in req.image if x]
+    reference: list[str] = []
+    if isinstance(req.reference, str):
+        reference = [req.reference] if req.reference else []
+    elif isinstance(req.reference, list):
+        reference = [x for x in req.reference if x]
     # 重定向必须**先**做：别名指向后编辑 / 抠图时，拿原值判形态会判错，
     # 结果不是"未知模型"而是走错分支（抠图被排进队列）。
     requested = (req.model or "").strip()
@@ -308,7 +318,7 @@ def _payload(req: GenerateRequest) -> dict:
         # n 非正（0 / 负数）回落 1；超出能力表的由 resolve_request 吸附并登记
         "count": max(1, int(req.n or 1)),
         "negative_prompt": req.negative_prompt, "seed": req.seed,
-        "images": images, "mask": req.mask,
+        "images": images, "reference": reference, "mask": req.mask,
         "ratio": req.ratio or "", "scale": req.scale,
         "markers": req.markers, "duration": req.duration,
         # 只用于响应回显（别名请求回别名）。模型解析结果不靠它 ——

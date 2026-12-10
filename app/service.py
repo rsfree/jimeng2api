@@ -473,8 +473,15 @@ def cutout(*, api_key_id: int | None, image: str) -> dict:
 def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
                        resolution: str, duration: int | None,
                        ratio: str,
-                       images: Sequence[str] | None = None) -> dict:
-    """建视频任务。参数边界来自 `/mweb/v1/video_generate/get_common_config`。"""
+                       images: Sequence[str] | None = None,
+                       references: Sequence[str] | None = None) -> dict:
+    """建视频任务。参数边界来自 `/mweb/v1/video_generate/get_common_config`。
+
+    两条图通道**互斥**：
+    * `images`   → 首帧 / 首尾帧（最多 2 张，扁平 node）；
+    * `references` → 全能参考（1..N 张，`unified_edit_input`）。
+    上游对混用的行为未定义（网页端是互斥表单），这边直接 400。
+    """
     vm = video.get(model)
     if vm is None:
         raise JimengParamError(f"未知视频模型 {model!r}", kind="param")
@@ -488,17 +495,22 @@ def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
     if sec * 1000 < video.DURATION_MIN_MS:
         degradations.append(f"时长最短 {video.DURATION_MIN_MS // 1000}s，已按最短处理")
         sec = video.DURATION_MIN_MS // 1000
-    if sec * 1000 > video.DURATION_MAX_MS:
-        degradations.append(f"时长最长 {video.DURATION_MAX_MS // 1000}s，已按最长处理")
-        sec = video.DURATION_MAX_MS // 1000
+    # 上限按模型取：全局 config 写 15s，但 HappyWan 的模型级滑杆是 45s
+    max_ms = max(video.DURATION_MIN_MS, vm.max_duration_s * 1000)
+    if sec * 1000 > max_ms:
+        degradations.append(f"时长最长 {max_ms // 1000}s，已按最长处理")
+        sec = max_ms // 1000
 
     res = (resolution or "").strip().lower()
     if res not in vm.resolutions:
+        # 回落优先 720p：配置里 480p 往往排第一（默认档位不是第一项），
+        # 直接取 [0] 会把"要 1080p"降成 480p —— 账单不变、清晰度腰斩。
+        fallback = "720p" if "720p" in vm.resolutions else vm.resolutions[-1]
         if res:
             degradations.append(
                 f"{vm.name} 无 {res} 档（可选 {list(vm.resolutions)}），"
-                f"改用 {vm.resolutions[0]}")
-        res = vm.resolutions[0]
+                f"改用 {fallback}")
+        res = fallback
 
     asp = (ratio or "").strip()
     if asp not in video.ASPECT_RATIOS:
@@ -515,6 +527,21 @@ def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
             "视频最多两张图：第 1 张作首帧、第 2 张作尾帧（多传无意义）",
             kind="param")
 
+    refs = [x for x in (references or []) if x]
+    if refs and frames:
+        raise JimengParamError(
+            "首/尾帧与全能参考互斥：要参考图请用 reference，要首尾帧请用 image",
+            kind="param")
+    if refs:
+        if vm.ref_images <= 0:
+            raise JimengParamError(
+                f"{vm.name} 不支持全能参考（该模型没有 unified_edit 输入）",
+                kind="param")
+        if len(refs) > vm.ref_images:
+            raise JimengParamError(
+                f"{vm.name} 最多 {vm.ref_images} 张参考图（传了 {len(refs)} 张）",
+                kind="param")
+
     return repo.create_task(
         task_id=str(uuid.uuid4()), api_key_id=api_key_id, mode="video",
         model=vm.key, prompt=text, negative_prompt="", size="",
@@ -522,7 +549,7 @@ def _create_video_task(*, api_key_id: int | None, model: str, prompt: str,
         image_uris=frames, mask_uri="",
         degradations=degradations,
         extras={"video": {"duration_ms": sec * 1000, "aspect_ratio": asp,
-                          "duration_s": sec}},
+                          "duration_s": sec, "references": refs}},
     )
 
 
@@ -774,6 +801,7 @@ def create_task(*, api_key_id: int | None, model: str, prompt: str,
                 size: str, count: int, resolution: str = "",
                 negative_prompt: str = "", seed: int | None = None,
                 images: Sequence[str] | None = None,
+                reference: Sequence[str] | None = None,
                 mask: str | None = None,
                 ratio: str = "", scale: float | None = None,
                 markers: list[dict] | None = None,
@@ -789,13 +817,19 @@ def create_task(*, api_key_id: int | None, model: str, prompt: str,
     # 别名先归一：否则直接调本函数（脚本/测试）时，别名指向后编辑能力会被
     # 当成生成模型送进 resolve_request，报一个误导性的"未知模型"。
     model = resolve_redirect(model) if model else model
+    # `reference` 是视频专属通道。图片 / 后编辑收到它必须 400 —— 静默忽略
+    # 会让调用方以为多图参考生效了（这正是 image-adapter 禁止的降级）。
+    ref_images = [x for x in (reference or []) if x]
+    if ref_images and not video.is_video(model):
+        raise JimengParamError(
+            "reference（全能参考）仅视频模型支持；图片请用 image", kind="param")
     # 视频是**第三套**草稿（video_base_component），参数集与图片/后编辑都不同，
     # 所以最先分流 —— 不能落到 resolve_request 里（那会报"未知模型"）。
     if video.is_video(model):
         return _create_video_task(
             api_key_id=api_key_id, model=model, prompt=prompt,
             resolution=resolution, duration=duration, ratio=ratio,
-            images=refs)
+            images=refs, references=ref_images)
     # 后编辑与 t2i/i2i 的草稿结构不同（无 core_param），先分流再解析模型
     if postedit.is_postedit(model):
         return _create_postedit_task(
@@ -1082,12 +1116,27 @@ def _submit(account_id: int, task: dict, uris: list[str]) -> str:
         if len(refs) > 1:
             uri, w, h = _upload_one(account_id, refs[1])
             end = video.frame_node(uri, w, h)
+
+        # 全能参考：参考图必须上传成完整 image node（DAImageResource），
+        # 与首帧的扁平对象不是一套 —— 混用会静默失效。
+        reference_nodes: list[dict] = []
+        ref_inputs = [x for x in (ex.get("references") or []) if x]
+        if ref_inputs and refs:
+            # 正常走不到这里（建任务时已拒），防的是库里旧行 / 手工改库
+            raise JimengParamError(
+                "任务同时带首尾帧与参考图：两种视频模式互斥", kind="param")
+        for i, ref in enumerate(ref_inputs):
+            uri, w, h = _upload_one(account_id, ref)
+            reference_nodes.append(
+                video.reference_node(uri, w, h, name=f"图{i + 1}"))
+
         return rt.client.submit_video(
             model=vm, submit_id=task["id"], prompt=task["prompt"],
             duration_ms=int(ex.get("duration_ms") or 5000),
             resolution=task["resolution"] or vm.resolutions[0],
             aspect_ratio=ex.get("aspect_ratio") or "16:9",
-            first_frame=first, end_frame=end)
+            first_frame=first, end_frame=end,
+            references=reference_nodes or None)
     if task["mode"] == "audio":
         ex = (task.get("extras") or {}).get("audio") or {}
         am = audio_async.get(task["model"])

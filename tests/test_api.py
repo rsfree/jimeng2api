@@ -4,6 +4,17 @@ import uuid
 from tests.conftest import ADMIN
 
 
+def test_payload_keeps_video_reference_images():
+    """`reference` 是视频专用字段，不能被 pydantic 静默吞掉。"""
+    from app.api import GenerateRequest, _payload
+
+    p = _payload(GenerateRequest(model="视频2.5", reference=["a.png", "b.png"]))
+    assert p["reference"] == ["a.png", "b.png"]
+    assert p["images"] == []
+    one = _payload(GenerateRequest(model="视频生成", reference="a.png"))
+    assert one["reference"] == ["a.png"]
+
+
 def test_health_and_models_are_public(client):
     assert client.get("/healthz").json()["status"] == "ok"
     models = client.get("/v1/models").json()

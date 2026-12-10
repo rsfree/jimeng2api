@@ -281,17 +281,20 @@ class JimengClient:
                      duration_ms: int, resolution: str,
                      aspect_ratio: str,
                      first_frame: dict | None = None,
-                     end_frame: dict | None = None) -> str:
+                     end_frame: dict | None = None,
+                     references: list[dict] | None = None) -> str:
         """视频提交（`video_base_component` + `gen_video`）。
 
         与后编辑同一个端点，但草稿是另一棵树（见 `app/upstream/video.py`）。
+        `references` 非空时走全能参考（`unified_edit_input`）；它与首/尾帧互斥。
         实测：720p/4s 提交 ret=0，48 次轮询后 success，产物 mp4 可直接下载。
         """
         body = video.build_submit_body(
             model=model, submit_id=submit_id, prompt=prompt,
             duration_ms=duration_ms, resolution=resolution,
             aspect_ratio=aspect_ratio, aid=str(self.aid),
-            first_frame=first_frame, end_frame=end_frame)
+            first_frame=first_frame, end_frame=end_frame,
+            references=references)
         self._post(PATH_SUBMIT, body, task_id=submit_id)
         return submit_id
 

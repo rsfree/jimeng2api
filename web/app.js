@@ -756,9 +756,9 @@
       <div class="box">
         <header><h3>视频模型<span class="hint">第三套草稿：video_base_component</span></h3>
           <span class="grow"></span>
-          <span class="note">${d.videos.length} 项 · ≈6 积分/秒（720p mini）· 单次约 5 分钟</span></header>
+          <span class="note">${d.videos.length} 项 · 单价因模型/分辨率而异 · 单次约 1–5 分钟</span></header>
         <div class="table-wrap"><table class="tbl">
-          <thead><tr><th>模型</th><th>model_req_key</th><th>时长档</th><th>分辨率</th><th>别名</th></tr></thead>
+          <thead><tr><th>模型</th><th>model_req_key</th><th>时长档</th><th>分辨率</th><th>参考图</th><th>别名</th></tr></thead>
           <tbody>${d.videos.map((v) => `
             <tr>
               <td><div class="cell-2"><span class="strong">${esc(v.name)}</span>
@@ -766,6 +766,7 @@
               <td class="nowrap"><code>${esc(v.model_req_key)}</code></td>
               <td class="nowrap">${(v.durations || []).map((x) => `<span class="tag">${esc(String(x))}s</span>`).join(' ') || '—'}</td>
               <td class="nowrap">${(v.resolutions || []).map((x) => `<span class="tag">${esc(x)}</span>`).join(' ') || '—'}</td>
+              <td class="nowrap">${v.ref_images ? `<span class="tag">${v.ref_images} 张</span>` : '—'}</td>
               <td class="nowrap">${(v.aliases || []).map((x) => `<span class="tag">${esc(x)}</span>`).join(' ') || '—'}</td>
             </tr>`).join('')}</tbody></table></div>
       </div>` : ''}

@@ -56,13 +56,16 @@ def test_public_models_hide_upstream_key():
 
 
 def test_duration_and_ratio_are_clamped_with_reason():
+    # 2.0 mini 的 live config 只有 480p/720p（2026-12-10 抓取）：
+    # 1080p 要落到 720p，而不是排在第一的 480p。
     t = service.create_task(
         api_key_id=None, model="视频生成", prompt="猫", size="", count=1,
         duration=99, resolution="1080p", ratio="21:9")
     assert t["mode"] == "video"
-    assert t["resolution"] == "1080p"
+    assert t["resolution"] == "720p"
     assert t["extras"]["video"]["duration_s"] == 15      # 上限
     assert any("最长 15s" in d for d in t["degradations"])
+    assert any("无 1080p 档" in d and "改用 720p" in d for d in t["degradations"])
 
 
 def test_video_requires_prompt():
@@ -149,7 +152,7 @@ def test_submit_wires_video_params(monkeypatch):
 
     assert seen["model"].key == "jimeng-video"
     assert seen["duration_ms"] == 7000
-    assert seen["resolution"] == "1080p"
+    assert seen["resolution"] == "720p"      # mini 的 live config 不含 1080p
     assert seen["aspect_ratio"] == "9:16"
     assert seen["prompt"] == "橘猫伸懒腰"
 
@@ -218,3 +221,144 @@ def test_submit_wires_frames(monkeypatch):
     assert seen["first_frame"]["image_uri"] == "tos-1"
     assert seen["end_frame"]["image_uri"] == "tos-2"
     assert seen["first_frame"]["width"] == 1024
+
+
+# ---------------------------------------------------------------- 全能参考 (R2V)
+
+def test_reference_draft_uses_unified_edit_input():
+    """参考图走 `unified_edit_input`，不是首帧 —— 两条通道的 node 形态不同。
+
+    钉住四件事：
+    1. `material_list[].image_info` 是完整 image node（8 字段）；
+    2. `meta_list` 只有 text meta（网页端 omni_reference 提交体就是这样）；
+    3. 此时 `video_gen_inputs[0].prompt` 必须为空（文本在 meta_list 里）；
+    4. min_version 抬到 3.3.9，否则老客户端会丢参考素材。
+    """
+    refs = [
+        video.reference_node("tos-cn-i-a", 1024, 768, "图1"),
+        video.reference_node("tos-cn-i-b", 1024, 768, "图2"),
+    ]
+    body = video.build_submit_body(
+        video.get("视频生成"), submit_id="s", prompt="让图1的人物走进图2的场景",
+        duration_ms=5000, resolution="720p", aspect_ratio="16:9",
+        references=refs)
+    draft = json.loads(body["draft_content"])
+    comp = draft["component_list"][0]
+
+    assert draft["min_version"] == "3.3.9"
+    assert draft["min_features"] == ["AIGC_Video_UnifiedEdit"]
+    assert comp["min_version"] == "3.3.9"
+
+    gi = comp["abilities"]["gen_video"]["text_to_video_params"][
+        "video_gen_inputs"][0]
+    assert gi["prompt"] == ""
+    assert "first_frame_image" not in gi
+    ue = gi["unified_edit_input"]
+    assert len(ue["material_list"]) == 2
+    assert ue["material_list"][0]["material_type"] == "image"
+    info = ue["material_list"][0]["image_info"]
+    assert info["image_uri"] == "tos-cn-i-a" and info["uri"] == "tos-cn-i-a"
+    assert info["source_from"] == "upload" and info["platform_type"] == 1
+    assert (info["width"], info["height"]) == (1024, 768)
+    assert len(ue["meta_list"]) == 1
+    assert ue["meta_list"][0]["meta_type"] == "text"
+    assert ue["meta_list"][0]["text"] == "让图1的人物走进图2的场景"
+
+
+def test_reference_caps_follow_model():
+    """上限来自 live config：2.0 mini=9、2.5 Flash=10、2.5=30。"""
+    assert video.get("视频生成").ref_images == 9
+    assert video.get("视频2.5快速").ref_images == 10
+    assert video.get("视频2.5").ref_images == 30
+    assert video.get("视频1.0").ref_images == 0      # 1.0 没有统一编辑
+    # HappyWan：50 图 / 10 视频 / 10 音频（总 70），先以 experimental 进表
+    hw = video.get("happywan")
+    assert hw is not None and hw.ref_total == 70
+    assert hw.resolutions == ("480p", "720p", "1080p")
+    assert hw.max_duration_s == 45
+    assert hw.experimental is False              # 已真实提交验证
+    assert video.get("happywan-prime").experimental is True
+    assert video.get("happywan-prime").model_req_key == "dreamina_happywan_prime"
+    ids = {m["id"] for m in video.public_models()}
+    assert "jimeng-video-happywan" in ids
+    assert "jimeng-video-happywan-prime" not in ids
+
+    nine = [f"https://a/{i}.png" for i in range(9)]
+    t = service.create_task(
+        api_key_id=None, model="视频生成", prompt="参考这些图", size="", count=1,
+        reference=nine)
+    assert t["extras"]["video"]["references"] == nine
+    with pytest.raises(JimengParamError) as e:
+        service.create_task(
+            api_key_id=None, model="视频生成", prompt="多一张", size="", count=1,
+            reference=nine + ["https://a/9.png"])
+    assert "最多 9 张参考图" in str(e.value)
+
+
+def test_happywan_uses_its_own_duration_ceiling():
+    """HappyWan 的模型级滑杆是 4–45s，不能被全局 15s 砍掉。"""
+    t = service.create_task(
+        api_key_id=None, model="happywan", prompt="猫", size="", count=1,
+        duration=60, resolution="1080p", ratio="16:9")
+    assert t["extras"]["video"]["duration_s"] == 45
+    assert any("最长 45s" in d for d in t["degradations"])
+    assert t["resolution"] == "1080p"
+
+
+def test_reference_is_video_only():
+    """图片模型收到 reference 必须 400，不能静默忽略。"""
+    with pytest.raises(JimengParamError) as e:
+        service.create_task(
+            api_key_id=None, model="seedream-5.5", prompt="猫", size="2048x2048",
+            count=1, reference=["https://a/1.png"])
+    assert "仅视频模型支持" in str(e.value)
+
+
+def test_frames_and_references_are_mutually_exclusive():
+    with pytest.raises(JimengParamError) as e:
+        service.create_task(
+            api_key_id=None, model="视频生成", prompt="混用", size="", count=1,
+            images=["https://a/first.png"],
+            reference=["https://a/ref.png"])
+    assert "互斥" in str(e.value)
+
+
+def test_reference_model_without_unified_edit_is_rejected():
+    with pytest.raises(JimengParamError) as e:
+        service.create_task(
+            api_key_id=None, model="视频1.0", prompt="参考", size="", count=1,
+            reference=["https://a/1.png"])
+    assert "不支持全能参考" in str(e.value)
+
+
+def test_submit_wires_references(monkeypatch):
+    """`_submit` 要把参考图逐张上传成完整 node，并传给 submit_video。"""
+    from app import pool as pool_mod
+
+    task = service.create_task(
+        api_key_id=None, model="视频2.5", prompt="图1在跳舞", size="", count=1,
+        reference=["https://a/1.png", "https://a/2.png"])
+    seen = {}
+    calls = []
+
+    def fake_upload(account_id, ref):
+        calls.append(ref)
+        return f"tos-{len(calls)}", 1280, 720
+
+    class FakeClient:
+        def submit_video(self, **kw):
+            seen.update(kw)
+            return "sid"
+
+    class FakeRT:
+        client = FakeClient()
+
+    monkeypatch.setattr(pool_mod.pool, "runtime", lambda aid: FakeRT())
+    monkeypatch.setattr(service, "_upload_one", fake_upload)
+    service._submit(1, task, [])
+
+    assert calls == ["https://a/1.png", "https://a/2.png"]
+    ref_nodes = seen["references"]
+    assert [n["image_uri"] for n in ref_nodes] == ["tos-1", "tos-2"]
+    assert [n["name"] for n in ref_nodes] == ["图1", "图2"]
+    assert seen["first_frame"] is None and seen["end_frame"] is None

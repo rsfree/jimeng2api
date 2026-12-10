@@ -41,6 +41,78 @@
 
 `end_frame_image` 结构相同（扁平对象），网关已支持但**未单独实测**。
 
+### 全能参考（统一编辑）—— 2026-12-10 补
+
+网页端的「全能参考」不是首帧通道，也不是 `video_ref_params`。它走
+`video_gen_inputs[0].unified_edit_input`（`DAUnifiedEditInput`）：
+
+```json
+{
+  "prompt": "",
+  "unified_edit_input": {
+    "material_list": [
+      {"type": "", "id": "…", "material_type": "image",
+       "image_info": {"type": "image", "id": "…", "source_from": "upload",
+                      "platform_type": 1, "name": "图1", "image_uri": "tos-…",
+                      "width": 1024, "height": 768, "format": "", "uri": "tos-…"}}
+    ],
+    "meta_list": [{"type": "", "id": "…", "meta_type": "text", "text": "…"}]
+  }
+}
+```
+
+依据：
+
+* `DAVideoGenInput` 的装饰器有 `serializable("unified_edit_input", DAUnifiedEditInput)`；
+* `DAUnifiedEditInput` 的字段是 `material_list` / `meta_list` / `extend_input` /
+  `edit_input` / `recast_*` / `style_id`；
+* `DAUnifiedEditMaterial` = `material_type` + `image_info`（`DAImageResource`）；
+* 网页端 `omni_reference` 提交路径（`eb0eae4f…js`）里就是
+  `prompt: ""` + `materialList` + `metaList:[{metaType:"text",text}]`；
+* `DAVideoGenInput.calculateMinVersion()`：带 `unifiedEditInput` 时
+  `min_version = FeaturesMinVersion.VideoUnifiedEdit = "3.3.9"`，
+  `min_features` 追加 `AIGC_Video_UnifiedEdit`。
+
+⚠️ 与首帧的区别（套错会静默失效）：
+
+| 字段 | 形态 |
+|---|---|
+| `first_frame_image` | 扁平 `{image_uri,width,height,format?}` |
+| `image_info` | 完整 image node（`type/source_from/platform_type/name/image_uri/width/height/format/uri`） |
+
+**能力上限（2026-12-10 live config）**：
+
+| 模型 | 图 | 视频 | 音频 | 总 | 分辨率 |
+|---|---|---|---|---|---|
+| `dreamina_seedance_45_pro`（2.5） | 30 | 10 | 10 | 50 | 480p/720p/1080p/4k |
+| `dreamina_seedance_45_flash` | 10 | 5 | 5 | 20 | 480p/720p |
+| `dreamina_seedance_45_pro_draft` | 30 | 10 | 10 | 50 | 480p |
+| 2.0 全系（mini/Fast/VIP） | 9 | 3 | 3 | 12 | mini 480p/720p |
+| Wan 3.0 / Prime | 10 | 5 | 5 | 20 | 720p/1080p |
+| **HappyWan / Prime** | **50** | **10** | **10** | **70** | 480p/720p/1080p |
+| HappyHorse 1.x | 9 | 0 | 0 | 9 | 720p/1080p |
+| Vidu Q3/Q2 | 7 | 0 | 0 | 7 | 720p/1080p |
+
+**验证状态（2026-12-10）**：
+
+* 结构探测：非法 `model_req_key` 仍只回 `18084`，没抱怨 `unified_edit_input`；
+* **真实提交一次**：`dreamina_seedance_40_mini` / 720p / 请求 4s / 2 张参考图
+  （红圆 + 蓝三角），`ret=0`，约 2 分 54 秒后 `success`，产物 1280×720 mp4
+  （时长回显 5s，与首帧通道的取整一致），**扣 24 积分**；
+* 抽帧确认：产物里同时出现红圆和蓝三角，且随镜头推近放大 —— 两张参考都被消费。
+
+⚠️ **对抗审查**：这次 prompt 本身也写了「红色圆形 / 蓝色三角形」，所以
+「参考生效」与「模型照着描述画」尚未被严格区分。要下强结论，需要再来一次
+**prompt 不描述内容**的对照生成（同样约 24 积分）。在那之前，文档只写
+「参考通道跑通且产物一致」，不写「已排除 prompt 的贡献」。
+
+**2.5 的两个差异（同一个 config）**：
+
+* 2.5 Pro 的分辨率多了 `4k`，Flash 只有 `480p/720p` —— 旧表把 Flash 写成支持
+  1080p 是错的，已按 config 收紧；
+* Pro 多一个 `long_video` 输入类型（30–180 s，默认 30 s），与普通 4–15 s
+  不是同一套参数（`long_video_input`），**网关尚未实现**。
+
 ### Seedance 2.5 Flash 实测（2026-11-20）
 
 同一套草稿，只换 `model_req_key` = `dreamina_seedance_45_flash`：
@@ -180,8 +252,25 @@ extend: { mVideoCommerceInfo, templateId, rootModel, historyOption }
 | 14/15 | HappyHorse 1.1 / 1.0 | `dreamina_happyhorse_v1_1` / `_v1_0` |
 | 16/17/18 | Vidu Q4 / Q3 / Q2 | `dreamina_vidu_q4` / `_q3` / `_q2` |
 
-网关当前只开放**有明确显示名的四个**（mini / Fast / 2.0 / 2.5）；
-其余（含两个显示名为空的重制版）语义未取证，先不列。
+网关当前定义 18 个（`app/upstream/video.py` 的 `MODELS`，其中 HappyWan 两个与
+2.5 样片仍是 experimental，不对外公布）；两个显示名为空的
+重制版（`*_recast`）语义未取证，不开放。
+
+2026-12-10 复查 config 时模型数已从 19 涨到 23，新增：`dreamina_dreamvideo`
+（即梦视频模型 1.0）、`dreamina_yling_video_4`（影灵 4.0）、`dreamina_happywan`、
+`dreamina_happywan_prime`、`dreamina_vidu_q4`。
+
+其中 **HappyWan 已转正**（2026-12-10 真实提交：480P / 请求 4s，`ret=0`，
+约 80 秒 success，产物 854×480、4.05s，**扣 20 积分**；720P/1080P 单价未测）。
+HappyWan Prime 仍 `experimental=True`：与 HappyWan 同参（50 图/10 视频/10 音频，
+总 70；480P/720P/1080P；4–45s），但没提交过，`/v1/models` 不公布。
+另外 3 个（dreamvideo / 影灵 4.0 / Vidu Q4）只有配置，暂不进表。
+
+⚠️ 时长上限必须**按模型**取：全局 `video_duration_display_range` 写
+`max_duration_ms=15000`，但 HappyWan 的 `options[duration_ms].slide_bar_val`
+是 4000–45000，`display_info.tags` 也写「4s-45s」。网关的
+`VideoModel.max_duration_s` 默认 15，HappyWan 覆盖成 45；拿全局值套会
+把它的能力砍掉 2/3。
 
 ## 5.0 旧记录：还缺什么（已解决）
 

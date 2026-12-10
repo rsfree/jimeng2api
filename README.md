@@ -403,7 +403,7 @@ curl -s http://127.0.0.1:8300/v1/images/generations \
 | 项 | 值 | 证据 |
 |---|---|---|
 | 模型 | `jimeng-video`（默认）/ `-fast` / `-pro` / `-25` | 从视频专用 config 端点取全表，见 `docs/UPSTREAM-VIDEO.md` |
-| `duration` | 4~15 秒（越界按边界吸附并在 `degradations` 说明） | config 下发的 `4000~15000ms` |
+| `duration` | 默认 4~15 秒；HappyWan 4~45 秒（越界按边界吸附并在 `degradations` 说明） | 全局 `4000~15000ms`；HappyWan 模型级滑杆 4~45s |
 | `resolution` | `720p` / `1080p` | config 下发 |
 | 扣费 | 2.0 mini **≈6 积分/秒**（4s=24、5s=30）；2.5 Flash **≈19 积分/秒**（4s=76） | 三次真实提交 |
 | 耗时 | 约 **5 分钟**（48 次轮询），远慢于图片 | 实测 |
@@ -418,6 +418,37 @@ curl -s http://127.0.0.1:8300/v1/images/generations \
 ```
 
 实测：首帧确实被当作视频起点（抽出第一帧与原图对比，构图一致），4s 扣 24 积分。
+
+**全能参考（多垫图）**：改用 `reference` 传 1..N 张图，与 `image` **互斥**。
+它走草稿里的 `unified_edit_input`（2.0 起支持；1.0 不支持），不是首帧通道：
+
+```bash
+curl -s http://127.0.0.1:8300/v1/images/generations \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model":"视频2.5","prompt":"让图1的人物走进图2的场景","duration":5,
+       "resolution":"720p","reference":["https://…/p1.jpg","https://…/p2.jpg"]}'
+```
+
+| 模型 | 参考图上限 | 视频/音频参考 | 分辨率 |
+|---|---|---|---|
+| `jimeng-video`（2.0 mini） | 9 | 3 / 3（未开放） | 480p / 720p |
+| `jimeng-video-fast` / `-pro`（2.0） | 9 | 3 / 3（未开放） | 720p |
+| `jimeng-video-25-flash` | 10 | 5 / 5（未开放） | 480p / 720p |
+| `jimeng-video-25` | 30 | 10 / 10（未开放） | 480p / 720p / 1080p / 4k |
+| `jimeng-video-happywan` / `-prime` | 50 | 10 / 10（未开放） | 480p / 720p / 1080p |
+| `jimeng-video-10` / 1.0 | 0（不支持） | — | 1080p |
+
+上限来自 2026-12-10 抓的 `video_generate/get_common_config`，不是文档抄的。
+`/v1/models` 的 `reference` 字段会给出当前部署的实际值。
+参考图按数组顺序命名为「图1」「图2」…，提示词里直接用这个名字指代（如「图1 的人物」）。
+
+HappyWan 已实测转正（480P / 请求 4s，产物 854×480、4.05s，扣 **20 积分**；
+720P/1080P 单价未测）。HappyWan Prime 仍是 `experimental`：可按名字
+`happywan-prime` 调用，但 `/v1/models` 不公布 —— 没提交过，先不承诺。
+
+实测（2026-12-10）：mini / 720p / 请求 4s + 两张参考图，`ret=0`，
+约 2 分 54 秒成功，扣 **24 积分**；抽帧确认两个主体都在画面里。
+注意该次 prompt 也描述了主体，因此「参考生效」尚未与「照 prompt 画」严格区分。
 
 ⚠️ 两点必须知道：
 
