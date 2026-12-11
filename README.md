@@ -632,11 +632,11 @@ POST /v1/images/generations
 ```nginx
 server {
     listen 443 ssl http2;
-    server_name jimeng2api.1task.cn;
+    server_name jimengcn.1task.cn;
 
     # 运维面（如需）在这里挡掉；面板本身建议再加 auth_basic 或 IP 白名单
     location / {
-        proxy_pass http://127.0.0.1:8300;
+        proxy_pass http://127.0.0.1:39076;
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -645,7 +645,9 @@ server {
 }
 ```
 
-容器只绑 `127.0.0.1:8300`，公网一律走 nginx（与其它自建服务同一约定）。
+容器只绑 `127.0.0.1:39076`，公网一律走 nginx（与其它自建服务同一约定）。
+线上部署在 **ips-3（`103.207.68.201`）/opt/jimeng2api**；`scripts/deploy.sh`
+与 GitHub Actions 的部署目标已于 2026-12-11 从 ai-prod 迁到这里。
 
 ---
 

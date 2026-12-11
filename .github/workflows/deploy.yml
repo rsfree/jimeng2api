@@ -1,4 +1,4 @@
-# 部署：release 完成后自动部署到 ai-prod（210.121.44.245）。
+# 部署：release 完成后自动部署到 ips-3（103.207.68.201，2026-12-11 从 ai-prod 迁入）。
 #
 # 为什么挂在 `workflow_run` 而不是在 release.yml 里加个 job：
 #   1. release 会先把版本号 bump 后 push（`chore(release): vX.Y.Z`），部署必须拿到
@@ -23,7 +23,7 @@ permissions:
 # 串行部署：正在跑的部署不能被打断 —— 源码已 tar 上去但镜像没重建 = 半成品。
 # 排队的那次会在前一次结束后跑，届时幂等检查会把它变成 no-op。
 concurrency:
-  group: deploy-ai-prod
+  group: deploy-ips-3
   cancel-in-progress: false
 
 jobs:
@@ -54,10 +54,10 @@ jobs:
           printf '%s\n' "$KEY" > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
           # runner 是干净环境，不写 known_hosts 会卡在 host key 确认
-          ssh-keyscan -H 210.121.44.245 >> ~/.ssh/known_hosts 2>/dev/null
+          ssh-keyscan -H 103.207.68.201 >> ~/.ssh/known_hosts 2>/dev/null
           # 先验一次连通性：密钥/网络问题要在这里暴露，而不是部署到一半
           ssh -i ~/.ssh/deploy_key -o BatchMode=yes -o ConnectTimeout=15 \
-              root@210.121.44.245 'echo "ssh ok: $(hostname)"'
+              root@103.207.68.201 'echo "ssh ok: $(hostname)"'
 
       - name: 幂等检查
         id: guard
@@ -80,7 +80,7 @@ jobs:
         if: steps.guard.outputs.skip != 'true'
         env:
           DEPLOY_KEY: /home/runner/.ssh/deploy_key
-          DEPLOY_HOST: root@210.121.44.245
+          DEPLOY_HOST: root@103.207.68.201
         run: ./scripts/deploy.sh
 
       - name: 公网验证

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 部署到 ai-prod。
+# 部署到 ips-3（2026-12-11 从 ai-prod 迁入）。
 #
 #   ./scripts/deploy.sh          # 手动 / 兜底
 #
@@ -10,7 +10,7 @@
 # 任何一步失败立即退出（set -e），不会留下"同步了但没重启"的半成品。
 set -euo pipefail
 
-HOST="${DEPLOY_HOST:-root@210.121.44.245}"
+HOST="${DEPLOY_HOST:-root@103.207.68.201}"
 KEY="${DEPLOY_KEY:-$HOME/.ssh/id_ed25519_auto_macstudio}"
 DIR="${DEPLOY_DIR:-/opt/jimeng2api}"
 COMPOSE="docker-compose.prod.yml"

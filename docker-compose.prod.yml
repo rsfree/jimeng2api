@@ -1,11 +1,11 @@
-# jimeng2api · ai-prod 部署声明
+# jimeng2api · ips-3 部署声明（2026-12-11 从 ai-prod 迁入）
 #
 # 源（第一真源）：/Users/macstudio/Desktop/wb/jimengcn
-# 目标：root@210.121.44.245:/opt/jimeng2api
-# 入口：https://jimeng.1task.cn → nginx → 127.0.0.1:39076 → 容器 :8300
+# 目标：root@103.207.68.201:/opt/jimeng2api
+# 入口：https://jimengcn.1task.cn → nginx → 127.0.0.1:39076 → 容器 :8300
 #
-# 🔴 端口只绑回环：ai-prod ufw 放行 39000-40000 整段，绑 0.0.0.0 等于把
-#    「能花即梦账号积分的网关」+ 管理面板裸到公网。
+# 🔴 端口只绑回环：绑 0.0.0.0 等于把「能花即梦账号积分的网关」+ 管理面板
+#    裸到公网；公网入口只走 nginx。
 #
 # 🔴 协调器必须单进程：gunicorn workers=1 是硬约束（见 gunicorn_conf.py）。
 #    多 worker 会让同一批 queued 任务被重复提交 = 双倍计费。
