@@ -180,6 +180,9 @@ prompt 只给了排版指令，不可能凭空猜出 1–8 与这组颜色。
 边界：8 张已验证；9 张（2.0）是配置上限，未再测；2.5 的 30 张 /
 HappyWan 的 50 张未验证。
 
+可直接跑的脱敏脚本：[`docs/examples/ark-8-references.sh`](examples/ark-8-references.sh)
+（把 8 个 `URL1…URL8` 换成自己的公网图即可）。
+
 ## 5. 与 `video-adapter` skill 的对拍（2026-12-10）
 
 已按 skill 的 canonical 实现并通过其自带校验器：
