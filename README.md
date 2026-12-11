@@ -482,7 +482,8 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks/$ID \
 | 全能参考 | 每张 `role=reference_image`（与首/尾帧互斥） |
 
 `/api/v3/contents/generations/tasks` 是同一实现的别名，兼容方舟原生 base URL。
-不支持的字段（`generate_audio` / `callback_url` / `watermark=false` / `ratio=adaptive` 等）
+prompt 末尾的参数后缀（`--rs 720p --rt 16:9 --dur 5`）与结构化字段等价，已归一到同一条校验路径。
+不支持的字段（`generate_audio` / `callback_url` / `ratio=adaptive` 等）
 一律 **400 + `error.warnings[]`**，不静默丢。完整字段表与状态/错误映射见
 [`docs/ARK-VIDEO.md`](docs/ARK-VIDEO.md)。
 

@@ -64,7 +64,7 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
 | `priority` | 仅 `0`；插队未实现 |
 | `service_tier` | 仅 `default`；`flex` 未实现 |
 | `output_format` | 仅 `mp4`；`mov` 未实现 |
-| `watermark` | 仅 `true`（产物固定带 AIGC 水印）；`false` 无法满足 |
+| `watermark` | ✅ 接收 `true` / `false`（只校验类型）；上游草稿无此入参，产物本身不带水印，`false` 天然满足，`true` 也不会额外加水印 |
 | `omni_reference_task_type` | 仅 `auto`；`reference/edit/extend` 未实现 |
 | `safety_identifier` | ✅ 接收、落库、查询时回显；不改变生成 |
 | `generate_audio` / `frames` / `camera_fixed` / `return_last_frame` / `draft` / `tools` / `execution_expires_after` / `callback_url` | ❌ 400 `InvalidParameter.UnsupportedParameter`，`error.warnings[]` 列出全部未支持项 |
@@ -75,6 +75,33 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
 
 **文本是必需的**：本部署的网页上游草稿要求 prompt，`content` 里至少要有一项
 非空 `text`。方舟 canonical 允许「纯图无文」，这里属于部署限制，不是协议规定。
+
+### 3.1 参数双载体（prompt 后缀 = 结构化字段）
+
+方舟允许把参数写在 prompt 末尾，两套写法等价。本部署已归一：
+
+```json
+{"content":[{"type":"text","text":"一只猫在奔跑 --rs 480p --rt 3:4 --dur 4"}]}
+```
+
+等价于 `{"resolution":"480p","ratio":"3:4","duration":4}`；后缀会从 prompt 里剥离，
+**不会出现在画面里**。
+
+| 后缀 | 别名 | 目标字段 |
+|---|---|---|
+| `--rs` | `--resolution` | `resolution` |
+| `--rt` | `--ratio` | `ratio` |
+| `--dur` | `--duration` | `duration` |
+| `--seed` | — | `seed` |
+| `--cf` | `--camerafixed` | `camera_fixed`（本部署未实现 → 400） |
+| `--wm` | `--watermark` | `watermark` |
+
+四条判定：
+
+1. 只从 `text` 里剥离，不碰图片 URL；
+2. 只在**末尾**逐组回退，遇到第一组不匹配就停 —— 正文里的破折号不会被吃掉；
+3. **冲突时结构化字段优先**，被丢弃的后缀记进任务 `extras.ark.dropped_suffix`；
+4. 无法识别的 `--xxx`（或值写错，如 `--dur abc`）**不吞**，原样留在 prompt 里。
 
 **2.5 的 30s+ 长视频未接**：官方走独立的 `long_video_input`（30–180s），
 与普通 4–15s 不是同一套参数；本部署对 2.5 的 `duration` 上限仍是 15s，
@@ -94,6 +121,11 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
   "resolution": "720p",
   "ratio": "16:9",
   "framespersecond": 24,
+  "output_format": "mp4",
+  "service_tier": "default",
+  "priority": 0,
+  "seed": -1,
+  "draft": false,
   "usage": {"credits": 76}
 }
 ```
@@ -105,6 +137,7 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
 | `usage` | 本部署拿不到上游 token 用量，只回真实积分 `usage.credits`（vendor 扩展），**不编 token** |
 | 时长 | 终态回产物实际时长（上游会把 4s 取整成 5s） |
 | `model` | 回显客户端原名（别名不换成上游 key） |
+| 常量回显 | 终态补 `output_format=mp4` / `service_tier=default` / `priority=0` / `seed=-1` / `draft=false` —— 都是本部署的确定值，不是从上游读的。`generate_audio` **故意不回**：音轨由上游决定，回 true/false 都是编的 |
 | `content.video_url` 寿命 | 上游临时地址，约 **24 小时**；本部署**不转存**，过期 404。调用方要在有效期内下载或自行落盘 |
 
 ### 4.1 状态映射
@@ -203,7 +236,7 @@ HappyWan 的 50 张未验证。
 | `video_url` / `audio_url` / `draft_task` 参考 | 未实现（只收 text + image_url） |
 | 纯图无文 | 不支持（上游草稿要求 prompt） |
 | `generate_audio` / `frames` / `camera_fixed` / `return_last_frame` / `draft` / `tools` / `execution_expires_after` | 未实现，400 |
-| `seed≠-1` / `priority≠0` / `service_tier=flex` / `output_format=mov` / `watermark=false` / `ratio=adaptive` / `duration=-1` | 未实现，400 |
+| `seed≠-1` / `priority≠0` / `service_tier=flex` / `output_format=mov` / `ratio=adaptive` / `duration=-1` | 未实现，400 |
 | `usage` token 用量 | 上游网页不返回，只回 `usage.credits`；不编 token |
 | **产物转存** | **按部署决定不做**：`content.video_url` 直接回上游临时地址（约 24h），客户端需在有效期内取走；不是缺陷，是这条部署的产品选择 |
 | 重复 `POST` 指纹告警 | 未做；客户端重复提交仍会建两个任务（上游无幂等键） |

@@ -18,12 +18,14 @@
 * `text` 至少一项非空 —— 网页上游的草稿要求 prompt；
 * `generate_audio` / `callback_url` / `frames` / `return_last_frame` 等
   暂不支持，传了就是 400（`warnings[]` 列出全部未支持项）；
-* 产物固定带 AIGC 水印，`watermark=false` 不能接受；
+* `watermark` 只做类型校验、不改上游：上游草稿没有这个入参，产物本身
+  不带水印，所以 `false` 天然满足；传 `true` 也接受，但不会额外加水印；
 * 输出固定 mp4，`output_format=mov` 不接受。
 """
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -107,7 +109,6 @@ def _check_flags(body: dict) -> None:
         ("priority", 0, "priority 只支持 0；插队本部署未实现"),
         ("service_tier", "default", "service_tier 只支持 default；flex 未实现"),
         ("output_format", "mp4", "output_format 只支持 mp4；mov 未实现"),
-        ("watermark", True, "产物固定带 AIGC 水印，watermark=false 无法满足"),
         ("omni_reference_task_type", "auto",
          "omni_reference_task_type 只支持 auto；reference/edit/extend 未实现"),
     )
@@ -115,11 +116,81 @@ def _check_flags(body: dict) -> None:
         if key in body and body[key] != expected:
             raise _unsupported([key], param=key, message=message)
 
+    # `watermark` 不做取值约束（上游无对应入参，产物本身不带水印），
+    # 但类型必须对：`"false"` / `0` 这类字符串/数字按布尔用会静默误判。
+    wm = body.get("watermark")
+    if wm is not None and not isinstance(wm, bool):
+        raise _bad("watermark 必须是布尔值", param="watermark")
+
     sid = body.get("safety_identifier")
     if sid is not None:
         if not isinstance(sid, str) or len(sid) > 64:
             raise _bad("safety_identifier 必须是 ≤64 字符的字符串",
                        param="safety_identifier")
+
+
+#: 方舟的**参数双载体**：prompt 末尾的 `--rs 720p` 与结构化字段等价（官方
+#: 两套写法同义）。别名表即官方后缀表；`--camerafixed` 与 `--cf` 同理。
+_SUFFIX_FIELDS = {
+    "--rs": "resolution", "--resolution": "resolution",
+    "--rt": "ratio", "--ratio": "ratio",
+    "--dur": "duration", "--duration": "duration",
+    "--seed": "seed",
+    "--cf": "camera_fixed", "--camerafixed": "camera_fixed",
+    "--wm": "watermark", "--watermark": "watermark",
+}
+
+_TRUE = ("true", "1", "yes")
+_FALSE = ("false", "0", "no")
+
+
+def _coerce_suffix(field: str, raw: str) -> tuple[Any, bool]:
+    """后缀值 → Python 值。解析不了就返回 `ok=False`（当作正文，不当参数）。"""
+    if field in ("duration", "seed"):
+        try:
+            return int(raw), True
+        except ValueError:
+            return None, False
+    if field in ("watermark", "camera_fixed"):
+        low = raw.lower()
+        if low in _TRUE:
+            return True, True
+        if low in _FALSE:
+            return False, True
+        return None, False
+    return raw, True
+
+
+def _strip_suffix(text: str) -> tuple[str, dict, list[str]]:
+    """剥离 prompt 末尾的 `--key value` 组，返回 `(正文, 参数, 被丢弃的键)`。
+
+    四条判定照 skill §2.1：
+
+    1. 只扫 `text`（合并后）末尾，不碰图片 URL；
+    2. 从尾部逐组回退，**遇到第一组不匹配就停** —— 正文里的破折号不当参数；
+    3. 同一键出现两次时以最靠右（最靠近结尾）的为准，多出来的记丢弃；
+    4. 无法识别的 `--xxx` **不吞**：整个解析停下，原样留在正文里。
+    """
+    params: dict[str, Any] = {}
+    dropped: list[str] = []
+    rest = text.rstrip()
+    while True:
+        m = re.search(r"(?:^|\s)(--[A-Za-z]+)\s+(\S+)$", rest)
+        if not m:
+            break
+        field = _SUFFIX_FIELDS.get(m.group(1).lower())
+        if field is None:                       # 判定 4：不是参数，留着
+            break
+        value, ok = _coerce_suffix(field, m.group(2))
+        if not ok:                              # 值写错 → 同样不当参数
+            break
+        if field in params:
+            dropped.append(field)               # 判定 3：更靠右的优先
+        else:
+            params[field] = value
+        rest = rest[:m.start()].rstrip()
+    # 同一键写了三次只记一次，`dropped_suffix` 里出现重复项像是 bug
+    return rest, params, list(dict.fromkeys(dropped))
 
 
 def _parse_content(content: Any) -> tuple[str, list[tuple[str, str]]]:
@@ -231,13 +302,26 @@ def build_create_kwargs(body: Any, *, api_key_id: int | None) -> dict:
     raw_model, vm = _resolve_model(body.get("model"))
     frames, refs = _split_images(images, vm)
 
+    # 双载体归一（skill §2.1）：`--rs 720p` 这类后缀等价于结构化字段。
+    # 冲突时**结构化字段优先**，后缀那份记进 extras —— 否则「设了 5 秒
+    # 得到 4 秒」这种事在日志里查不出来。
+    text, suffixes, dropped = _strip_suffix(text)
+    if not text:
+        raise _bad("content 的文本只有参数后缀，剥离后为空", param="content")
+    effective = dict(body)
+    for key, value in suffixes.items():
+        if key in body:
+            dropped.append(key)
+        else:
+            effective[key] = value
+
     # 结构性错误报完之后，再谈"这个部署不支持哪些可选字段"
-    unknown = [k for k in body if k not in _ALLOWED]
+    unknown = [k for k in effective if k not in _ALLOWED]
     if unknown:
         raise _unsupported(unknown)
-    _check_flags(body)
+    _check_flags(effective)
 
-    duration = body.get("duration", vm.durations[0] if vm.durations else 5)
+    duration = effective.get("duration", vm.durations[0] if vm.durations else 5)
     if isinstance(duration, bool) or not isinstance(duration, int):
         raise _bad("duration 必须是整数秒", param="duration")
     if duration == -1:
@@ -248,7 +332,7 @@ def build_create_kwargs(body: Any, *, api_key_id: int | None) -> dict:
             f"{vm.name} 的 duration 取值 {video.DURATION_MIN_MS // 1000}"
             f"–{vm.max_duration_s} 秒（传了 {duration}）", param="duration")
 
-    resolution = body.get("resolution")
+    resolution = effective.get("resolution")
     if resolution is None:
         resolution = "720p" if "720p" in vm.resolutions else vm.resolutions[-1]
     if not isinstance(resolution, str):
@@ -258,7 +342,7 @@ def build_create_kwargs(body: Any, *, api_key_id: int | None) -> dict:
         raise _bad(f"{vm.name} 不支持 {resolution}，可选 {list(vm.resolutions)}",
                    param="resolution")
 
-    ratio = body.get("ratio", "16:9")
+    ratio = effective.get("ratio", "16:9")
     if not isinstance(ratio, str):
         raise _bad("ratio 必须是字符串", param="ratio")
     ratio = ratio.strip()
@@ -271,9 +355,10 @@ def build_create_kwargs(body: Any, *, api_key_id: int | None) -> dict:
 
     extras = {
         "requested_model": raw_model, "channel": "ark",
-        "ark": {"image_roles": [role for _, role in images]},
+        "ark": {"image_roles": [role for _, role in images],
+                "dropped_suffix": dropped},
     }
-    sid = body.get("safety_identifier")
+    sid = effective.get("safety_identifier")
     if sid:
         extras["safety_identifier"] = sid
 
@@ -354,6 +439,15 @@ def task_object(task: dict) -> dict:
             obj["resolution"] = task.get("resolution") or ""
             obj["ratio"] = vx.get("aspect_ratio") or ""
             obj["framespersecond"] = int(item.get("fps") or 24)
+            # skill §2.3：终态参数回显要齐。下面四个是本部署的**确定常量**
+            # （不是从上游读的）：输出只有 mp4、只有 default 档、不插队、
+            # 种子只有 -1（随机）。`generate_audio` 故意不回 —— 音轨由
+            # 上游决定，网关既没开也没关，回 true/false 都是编的。
+            obj["output_format"] = "mp4"
+            obj["service_tier"] = "default"
+            obj["priority"] = 0
+            obj["seed"] = -1
+            obj["draft"] = False
             charged = task.get("charged_credits")
             if charged is not None:
                 # 方舟的 usage 是 token；本部署只能给出真实积分，

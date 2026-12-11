@@ -154,10 +154,68 @@ def test_unsupported_fields_are_loud(client, auth):
     assert set(err["warnings"]) == {"generate_audio", "callback_url"}
     assert "暂不支持" in err["message"]
 
-    # 值与部署能力不一致也要拒：产物固定带水印
-    r = _create(client, auth, watermark=False)
+
+def test_watermark_true_and_false_both_accepted(client, auth):
+    """上游草稿没有水印入参、产物本身不带水印 ⇒ false 无需拒绝。
+
+    这个字段只做类型校验：真要按布尔用，`"false"` / `0` 会被静默误判。
+    """
+    for value in (True, False):
+        r = _create(client, auth, watermark=value)
+        assert r.status_code == 200, r.text
+        assert r.json()["id"]
+
+    r = _create(client, auth, watermark="false")
     assert r.status_code == 400
     assert r.json()["error"]["param"] == "watermark"
+
+
+def test_prompt_suffix_equals_structured_fields(client, auth):
+    """`--rs/--rt/--dur` 与结构化字段等价，且正文里不残留后缀。"""
+    r = client.post(CREATE, headers=auth, json={
+        "model": "视频生成",
+        "content": [{"type": "text",
+                     "text": "一只猫在奔跑 --rs 480p --rt 3:4 --dur 4"}],
+    })
+    assert r.status_code == 200, r.text
+    task = repo.get_task(r.json()["id"])
+    assert task["prompt"] == "一只猫在奔跑"
+    assert task["resolution"] == "480p"      # 默认是 720p，能证明后缀生效
+    vx = task["extras"]["video"]
+    assert vx["aspect_ratio"] == "3:4"       # 默认是 16:9
+    assert vx["duration_s"] == 4             # 默认是 5
+
+
+def test_structured_field_wins_over_suffix(client, auth):
+    """冲突时结构化字段优先，被丢弃的后缀要落库（否则事后无法解释）。"""
+    r = client.post(CREATE, headers=auth, json={
+        "model": "视频生成", "resolution": "720p",
+        "content": [{"type": "text", "text": "猫 --rs 480p"}],
+    })
+    task = repo.get_task(r.json()["id"])
+    assert task["resolution"] == "720p"
+    assert task["extras"]["ark"]["dropped_suffix"] == ["resolution"]
+    assert task["prompt"] == "猫"
+
+
+def test_unknown_suffix_stays_in_prompt(client, auth):
+    """判定 4：无法识别的 `--xxx` 不吞，原样留在正文里。"""
+    r = client.post(CREATE, headers=auth, json={
+        "model": "视频生成",
+        "content": [{"type": "text", "text": "猫 --foo bar"}],
+    })
+    task = repo.get_task(r.json()["id"])
+    assert task["prompt"] == "猫 --foo bar"
+
+
+def test_unsupported_suffix_is_loud(client, auth):
+    """`--cf` 是方舟合法后缀，但本部署没实现 camera_fixed → 与结构化字段同样 400。"""
+    r = client.post(CREATE, headers=auth, json={
+        "model": "视频生成",
+        "content": [{"type": "text", "text": "猫 --cf true"}],
+    })
+    assert r.status_code == 400
+    assert r.json()["error"]["warnings"] == ["camera_fixed"]
 
 
 def test_duration_and_resolution_are_not_silently_clamped(client, auth):
@@ -231,6 +289,13 @@ def test_poll_succeeded_returns_video_url(client, auth):
     assert got["resolution"] == "720p"
     assert got["ratio"] == "16:9"
     assert got["framespersecond"] == 24
+    # skill §2.3：终态参数回显要齐；这四个是本部署的确定常量
+    assert got["output_format"] == "mp4"
+    assert got["service_tier"] == "default"
+    assert got["priority"] == 0
+    assert got["seed"] == -1
+    assert got["draft"] is False
+    assert "generate_audio" not in got      # 音轨由上游决定，不编
     assert "error" not in got
 
 
