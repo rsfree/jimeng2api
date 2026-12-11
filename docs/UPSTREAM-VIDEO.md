@@ -132,6 +132,67 @@ prompt 只写「让图1和图2中的主体自然同框互动」，不描述任�
   **任务未创建、零扣费**；同一账号的 `视频生成`（mini）正常。
 - 这是模型/账号级问题，不是 prompt 或参考图导致；先不要把它当可用模型。
 
+### 无水印下载直链：`get_local_item_list`（2026-12-11 实测，脚本已落地）
+
+**结论：`get_history_by_ids` 给的是预览流，水印已烧进文件；无水印版必须另走
+`POST /mweb/v1/get_local_item_list`。`lr=` 不是开关。**
+
+预览流的形态（同一个 item）：
+
+| 字段 | 预览（history） | 下载（local_item_list） |
+|---|---|---|
+| `video.watermark_type` | `3` | `1` |
+| `transcoded_video[*].logo_type` | `display_watermark_aigc` | `""` |
+| URL 里的 `lr` | `display_watermark_aigc` | `default` |
+| 对象（objid） | `okcDojQ…` | `owV5bjhJ…`（不同对象） |
+| 域名 | `v3/v6-artist.vlabvod.com` | `v26-default.365yg.com` / `v3-dreamnia.jimeng.com` |
+| 画面左上角 | 有「AI生成」 | 无 |
+
+`lr` 为什么不是开关：同一路径下把 `lr` 改空、删掉、换成 `display_watermark_none`，
+返回的 ETag 与 content-length **完全一致**；换一台走另一家 CDN 的边缘节点复测
+（`X-Cache-Status: MISS`，三次全未命中）结果仍然一致 —— 服务端按 `logo_type`
+在**转码阶段**就产出了不同对象，参数只做标注。
+
+请求（与生成共用鉴权，**只读、零成本**）：
+
+```json
+POST /mweb/v1/get_local_item_list
+{"item_id_list": ["7717920452127034649"],
+ "pack_item_opt": {"scene": 1, "need_data_integrity": true},
+ "is_for_video_download": true}
+```
+
+- 视频：`video.video_model`（**JSON 字符串**）→ `video_list` 是 dict，
+  `video_N.main_url` / `backup_url_1` 是 **base64 编码**的直链，`logo_type` 为空；
+  按 `bitrate` 从高到低取（实测 720p 有 14.9 Mbps 与 2.4 Mbps 两档，不是一个东西）；
+  另外 `video_model.video_list` 在 **history** 响应里只有 `["video_3","video_4",…]`
+  这种**引用键**、没有 URL —— 别在 history 里找直链。
+- 图片：`is_for_image_download: true` → `image.large_images[0].image_url`，
+  模板是 `~tplv-…-aigc_resize:0:0`（下载）而非 `~tplv-…-aigc_resize_mark:0:0`（预览）。
+- 回退：`transcoded_video` 也一起返回，`logo_type` 为空可当备选。
+
+实测 A/B（同一 item、同一帧、1280×720/4.096s）：预览 7,725,429 B 带「AI生成」，
+下载 7,671,405 B 干净，`ffprobe` 时长/分辨率一致。
+
+约束：
+
+* 直链 `url_expire` **约 1 小时**，只能现取现用，**不要落库**；
+* 只能查**本账号**名下作品（`item_id` 是账号内命名空间）；未发布也能取；
+* 公开分享那条 `get_item_info` 只对**已发布**作品有效（未发布回 `ret=2032 itemId not exist`）；
+* 非会员账号可能拿不到干净档 —— 判据只看 `logo_type` 与 `watermark_type`，别靠猜；
+* **无水印 ≠ 无标识**：`dreamnia` 的路径里带一段 base64，解出来是
+  `{"Label":"1","ContentProducer":…,"ProduceID":…}` —— 隐式 AIGC 标识仍在（合规要求）。
+
+现成工具：`uv run python scripts/no_watermark.py --task <task_id> [--kind image|video] [--download out.mp4]`
+
+**交付链路已接入（2026-12-11）**：`service.poll_once` 在 `finish_task` **之前**调
+`app/upstream/download.upgrade()`，图片与视频一起换；只读、零成本，任何异常回退预览档
+（生成已经成功，不能因为换个地址让任务失败）。落库的产物补两个字段便于排查：
+`preview_url`（原预览档，留痕）、`watermark`（`false` = 已换干净档，`true` = 仍是带水的）。
+开关 `JIMENG2API_NO_WATERMARK`（默认 1；置 0 = 老行为）。
+注意 `refresh_task_images` 也做了同样处理 —— 它走 `get_image_by_uri`，回的仍是
+`_mark` 模板，不重新升级就会把干净档刷回带水印的版本。
+
 **2.5 的两个差异（同一个 config）**：
 
 * 2.5 Pro 的分辨率多了 `4k`，Flash 只有 `480p/720p` —— 旧表把 Flash 写成支持

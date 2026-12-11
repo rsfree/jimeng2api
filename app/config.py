@@ -64,6 +64,10 @@ class Settings:
     #: 后编辑提交时 `extend.workspace_id`（作品归属工作区）。0 = 账号默认工作区。
     #: UI 每次生成会新建一个工作区；网关不建（create 的 body 未取证），默认落默认区。
     postedit_workspace: str
+    # ---- 交付 ----
+    #: 交付前把预览流换成无水印下载档。多一次只读上游调用（~200ms），
+    #: 失败自动回退预览档；关掉等于回到「直接给 `transcoded_video`」的老行为。
+    no_watermark: bool
     # ---- 上游站点 ----
     base_url: str
     site_origin: str
@@ -108,6 +112,7 @@ def load() -> Settings:
         video_experimental=_bool("JIMENG2API_VIDEO_EXPERIMENTAL", False),
         audio_experimental=_bool("JIMENG2API_AUDIO_EXPERIMENTAL", False),
         postedit_workspace=_env("JIMENG2API_WORKSPACE_ID", "0"),
+        no_watermark=_bool("JIMENG2API_NO_WATERMARK", True),
         base_url=_env("JIMENG_BASE", "https://jimeng.jianying.com"),
         site_origin=_env("JIMENG_ORIGIN", "https://jimeng.jianying.com"),
         aid=_env("JIMENG_AID", "513695"),

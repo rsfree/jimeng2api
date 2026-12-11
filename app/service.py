@@ -27,7 +27,7 @@ from . import db, pool as pool_mod, repo
 from .config import settings
 from .models import ModelSpec, Registry
 from .upstream import (audio_async, video, postedit, protocol, tts,
-                       prompt_enhance, subject)
+                       prompt_enhance, subject, download)
 from .upstream.errors import JimengError, JimengParamError
 
 log = logging.getLogger("jimeng2api.service")
@@ -1179,6 +1179,22 @@ def _submit(account_id: int, task: dict, uris: list[str]) -> str:
 
 
 # ---------------------------------------------------------------- 轮询执行
+def _upgrade_to_clean(rt, task_id: str, images: list[dict]) -> list[dict]:
+    """交付前把预览流换成无水印下载档。**任何失败都回退原值。**
+
+    为什么必须按任务所属账号调用：`item_id` 是账号内命名空间，用别的号查
+    会拿到别人的作品或者空（实测 `ret=3005`）。这里复用本轮轮询已经在用的
+    那个 runtime，不多握手一次 TLS。
+    """
+    if not settings.no_watermark or not images:
+        return images
+    try:
+        return download.upgrade(rt.client, images)
+    except Exception:  # noqa: BLE001 —— 生成已经成功，不能因为换个地址而失败
+        log.warning("去水印解析异常，回退预览档 task=%s", task_id, exc_info=True)
+        return images
+
+
 def poll_once() -> None:
     cfg = repo.runtime_config()
     interval = float(cfg["poll_interval"])
@@ -1222,6 +1238,10 @@ def poll_once() -> None:
             st = result.get(t["id"]) or {}
             if st.get("ok"):
                 images = st.get("images") or []
+                # 交付前换成无水印下载档：只读、零成本，失败回退预览档。
+                # 放在 finish_task 之前，是因为产物地址一旦落库就被各客户端读走，
+                # 之后再改要么漏掉已读的、要么触发一次无意义的重写。
+                images = _upgrade_to_clean(rt, t["id"], images)
                 repo.finish_task(t["id"], images=images,
                                  forecast=st.get("cost"),
                                  upstream_status=st.get("status"))
@@ -1310,6 +1330,13 @@ def refresh_task_images(task_id: str) -> dict:
         item = mapping.get(img.get("uri") or "")
         if item and item.get("image_url"):
             img["url"] = item["image_url"]
+    # `get_image_by_uri` 回的是预览模板（带 `_mark`）。刷新完必须再过一次
+    # 去水印升级，否则「刷新链接」会把已经干净的结果刷回带水印的版本。
+    if settings.no_watermark:
+        try:
+            task["images"] = download.upgrade(rt.client, task["images"])
+        except Exception:  # noqa: BLE001 —— 刷新失败不该让面板报错
+            log.warning("刷新后去水印失败 task=%s", task_id, exc_info=True)
     db.execute("UPDATE tasks SET images = ? WHERE id = ?",
                (db.dumps(task["images"]), task_id))
     return {"ok": True, "images": task["images"]}
