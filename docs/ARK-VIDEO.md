@@ -131,6 +131,21 @@ curl -s https://jimengcn.1task.cn/v1/contents/generations/tasks \
 查询 `failed` 的任务仍返回 **HTTP 200**（任务对象里带 `error`）——
 方舟的 HTTP 码表达「查询是否成功」，不表达「任务是否成功」。
 
+### 4.3 图生视频实测（2026-12-11）
+
+通过本端点、用**公网图片 URL** 作首帧跑通一次：
+
+| 项 | 值 |
+|---|---|
+| 请求 | `model=视频生成`（2.0 mini）/ `role=first_frame` / 720p / 1:1 / 4s |
+| 输入 | `https://q1.qlogo.cn/g?b=qq&nk=10001&s=640`（640×639 JPEG） |
+| 网关处理 | 下载 77 KB → 上传 TOS → `first_frame_image` |
+| 结果 | `ret=0`，约 4 分钟 `success`；产物 **960×960、4.1s、24fps** |
+| 扣费 | **24 积分** |
+| 首帧校验 | 抽第 1 帧与输入对比：企鹅、围巾、眼镜、花、船位一致（仅轻微推近） |
+
+说明公网 URL 形态（`http(s)`）可用；`asset://` 仍会被入口 400。
+
 ## 5. 与 `video-adapter` skill 的对拍（2026-12-10）
 
 已按 skill 的 canonical 实现并通过其自带校验器：
